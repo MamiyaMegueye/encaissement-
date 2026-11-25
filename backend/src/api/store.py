@@ -112,7 +112,7 @@ _ecriture = threading.Lock()     # une seule écriture à la fois
 _local = threading.local()       # un curseur par fil d'exécution
 # Date de chargement fictive qui signifie « à recharger dès que possible ».
 _A_RECHARGER = datetime(1970, 1, 1)
-_JEU_CENTRES = "centres"
+_JEU_CENTRES = "centres_v2"   # v2 : centres sans caisse ajoutés (rechargement forcé)
 _JEU_PERSONNEL = "personnel"
 _JEU_TARIFS = "tarifs"
 _JEU_PLANIF = "planif_secteurs"
@@ -576,11 +576,14 @@ def lire(jeu: str, debut: date, fin: date, centre: str | None = None,
         selection += (
             ", CASE WHEN type_reference = 'ABONNE' THEN _ta.tarif"
             "       WHEN type_reference = 'GROUPEMENT' THEN _tg._grp_tarif END"
+            # Secteur : celui de l'abonné. Un groupement réunit des abonnés de
+            # plusieurs secteurs : « GROUPEMENT », et la liste à part.
             ", CASE WHEN type_reference = 'ABONNE' THEN _ta.secteur"
-            "       WHEN type_reference = 'GROUPEMENT' THEN _tg._grp_secteur END"
+            "       WHEN type_reference = 'GROUPEMENT' THEN 'GROUPEMENT' END"
+            ", CASE WHEN type_reference = 'GROUPEMENT' THEN _tg._grp_secteur END"
             ", CASE WHEN type_reference = 'ABONNE' THEN _ta.statut END"
         )
-        noms = noms + ["tarif_abonne", "secteur", "statut_abonne"]
+        noms = noms + ["tarif_abonne", "secteur", "secteurs_groupement", "statut_abonne"]
     sql = f"SELECT {selection} FROM {_source(jeu)} {condition}"
     if ordre:
         sql += f" ORDER BY {ordre}"
@@ -1411,3 +1414,23 @@ def encaissements_secteur_abonnes(cle: str, d1: date, f1: date, d2: date, f2: da
     return [{"reference": r, "tarif": t, "statut_abonne": st, "montant_actuel": float(a or 0),
              "montant_ref": float(b or 0)} for r, t, st, a, b in lignes]
 
+
+
+def caissiers_par_secteur(debut: date, fin: date) -> dict:
+    """{clé secteur: [(matricule, nom, montant), …]} : agents (table personnel)
+    ayant encaissé des reçus validés sur [debut, fin], du plus gros montant au plus petit.
+    Les e-paiements (matricule remplacé par la banque) n'ont pas d'agent et sont ignorés."""
+    sql = f"""
+    SELECT {_CLE_SECTEUR} AS cle, TRIM(e.matricule), MIN(p.pers_nom), SUM(e.montant)
+    FROM encaissements e
+    LEFT JOIN tarifs t ON t.abn_id = e.reference
+    JOIN personnel p ON p.pers_matricule = e.matricule
+    WHERE e.statut = 'VALIDE' AND e.centre IS NOT NULL AND e.date_comptable BETWEEN ? AND ?
+    GROUP BY 1, 2
+    """
+    resultat: dict[str, list] = {}
+    for cle, mat, nom, montant in _cur().execute(sql, [debut, fin]).fetchall():
+        resultat.setdefault(cle, []).append((mat, nom, float(montant or 0)))
+    for liste in resultat.values():
+        liste.sort(key=lambda x: -x[2])
+    return resultat

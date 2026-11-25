@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { urlExportComparaisonMois, urlExportEvolution, urlExportObjectifs } from '../api.js';
+import { urlExportComparaisonMois, urlExportEvolution, urlExportObjectifs, urlExportRealisation } from '../api.js';
 import { fmtMontant, fmtPct } from '../format.js';
 import { useData } from '../hooks/useData.js';
 import DataTable from './DataTable.jsx';
@@ -102,7 +102,12 @@ function ObjectifsMois({ filtres, version, recherche, mois }) {
     'encaissements/objectifs',
     { centre: filtres.centre },
     version,
-    filtres.zone && filtres.zone !== 'tous' ? { mois, zone: filtres.zone } : { mois }
+    {
+      mois,
+      ...(filtres.zone && filtres.zone !== 'tous' ? { zone: filtres.zone } : {}),
+      // filtre « Zone » du haut (NKTT NORD, NOUADHIBOU…)
+      ...(filtres.zones?.length ? { zone_centre: filtres.zones.join(',') } : {}),
+    }
   );
   if (erreur && !data) return <p className="alerte">{erreur}</p>;
   const auJour = data?.en_cours ? ` (au ${data.jour})` : '';
@@ -111,7 +116,7 @@ function ObjectifsMois({ filtres, version, recherche, mois }) {
     { cle: 'centre', libelle: 'Centre', type: 'texte' },
     { cle: 'nom_centre', libelle: 'Nom du centre', type: 'texte' },
     { cle: 'objectif', libelle: `Objectif ${data?.libelle ?? ''}`, type: 'montant', total: true },
-    { cle: 'encaisse', libelle: `Encaissé privé${auJour}`, type: 'montant', total: true },
+    { cle: 'encaisse', libelle: `Encaissé${auJour}`, type: 'montant', total: true },
     { cle: 'taux_atteinte', libelle: 'Atteinte de l’objectif', type: 'atteinte' },
     { cle: 'reste', libelle: 'Reste à encaisser', type: 'montant', total: true },
     { cle: 'etat', libelle: 'État', type: 'montant', total: true },
@@ -226,6 +231,11 @@ export default function Evolution({ filtres, version, recherche }) {
         >
           Excel
         </a>
+        {choix === 'objectifs' && (
+          <a className="btn" href={urlExportRealisation(filtres, moisObjectifs)} download>
+            Réalisation par zone
+          </a>
+        )}
       </div>
       {choix === 'objectifs' ? (
         <ObjectifsMois filtres={filtres} version={version} recherche={recherche} mois={moisObjectifs} />

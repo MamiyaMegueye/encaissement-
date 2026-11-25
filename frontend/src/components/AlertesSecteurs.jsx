@@ -303,6 +303,11 @@ export default function AlertesSecteurs({ filtres, version, recherche }) {
   const [seulement, setSeulement] = useState(true);
   const [actif, setActif] = useState(null);
   const zone = (filtres.zones || []).join(',');
+  const parametresExport = new URLSearchParams({
+    jour,
+    ...(filtres.centre ? { centre: filtres.centre } : {}),
+    ...(zone ? { zone_centre: zone } : {}),
+  }).toString();
   const { data, chargement, erreur, attente } = useData('alertes_secteurs', { centre: filtres.centre }, version, {
     jour,
     ...(zone ? { zone_centre: zone } : {}),
@@ -361,11 +366,15 @@ export default function AlertesSecteurs({ filtres, version, recherche }) {
             <button type="button" className="btn btn-petit" disabled={jour >= aujourdHui()} onClick={() => setJour(jourVoisin(jour, 1))}>
               Jour suivant ▶
             </button>
+            <a className="btn btn-petit" href={`/api/alertes_secteurs/export_dg.xlsx?${parametresExport}`}>
+              Synthèse DG (Excel)
+            </a>
             <a
               className="btn btn-petit"
-              href={`/api/alertes_secteurs/export.xlsx?jour=${data?.jour ?? jour}${filtres.centre ? `&centre=${filtres.centre}` : ''}${zone ? `&zone_centre=${encodeURIComponent(zone)}` : ''}`}
+              href={`/api/alertes_secteurs/export_centre.xlsx?${parametresExport}`}
+              title="Secteurs en chute du centre ou des zones choisis dans les filtres"
             >
-              Exporter Excel (chutes)
+              {filtres.centre ? `Fichier du centre ${filtres.centre} (Excel)` : 'Fichier centres (Excel)'}
             </a>
             <label className="etiquette etiquette-ligne">
               <input type="checkbox" checked={seulement} onChange={(e) => setSeulement(e.target.checked)} />
@@ -469,8 +478,11 @@ function ListeChutes({ data, zone, onValider, onFermer }) {
         </div>
         <div className="modal-pied">
           <span />
-          <a className="btn" href={`/api/alertes_secteurs/export.xlsx?jour=${data.jour}${zoneExport}`}>
-            Exporter Excel
+          <a className="btn" href={`/api/alertes_secteurs/export_dg.xlsx?jour=${data.jour}${zoneExport}`}>
+            Synthèse DG
+          </a>
+          <a className="btn" href={`/api/alertes_secteurs/export_centre.xlsx?jour=${data.jour}${zoneExport}`}>
+            Fichier centres
           </a>
           <button type="button" className="btn btn-alerte" disabled={envoi || !nonVues.length} onClick={valider}>
             {envoi ? 'Validation…' : 'C’est bien, j’ai vu'}

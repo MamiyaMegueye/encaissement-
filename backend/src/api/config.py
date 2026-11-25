@@ -16,6 +16,7 @@ _CHAMPS_ENTIERS = (
     "oracle_pool_increment",
     "app_port",
     "refresh_interval_minutes",
+    "whatsapp_variables_dg",
 )
 
 
@@ -53,6 +54,26 @@ class Settings(BaseSettings):
     # --- Base locale DuckDB (chemin relatif au dossier backend) ---
     duckdb_path: str = "data/controle_versements.duckdb"
 
+    # --- WhatsApp (API Cloud de Meta) : envoi des rapports des chutes ---
+    # Les noms WA_… (fichier .env du bot existant) sont aussi lus : voir get_settings.
+    whatsapp_token: str = ""              # jeton d'accès (utilisateur système, permanent)
+    whatsapp_phone_number_id: str = ""    # identifiant du numéro d'envoi (pas le numéro lui-même)
+    whatsapp_api_version: str = "v21.0"
+    whatsapp_modele_dg: str = "rapport_quotidien_encaissements_dg"
+    whatsapp_modele_centre: str = ""      # modèle des centres, quand il sera approuvé
+    # Réalisation des objectifs (onglet Objectifs) : {{1}} Bonjour/Bonsoir, {{2}} mois,
+    # {{3}} date d'arrêté, {{4}} taux SNDE, {{5}} encaissé, {{6}} objectif.
+    whatsapp_modele_realisation: str = "realisation_objectifs"
+    whatsapp_langue_realisation: str = ""  # vide : même langue que WHATSAPP_LANGUE
+    whatsapp_langue: str = "en"           # code langue du modèle dans le Gestionnaire WhatsApp
+    whatsapp_envoi_auto: bool = False     # true : envoi automatique après le rapport de 23 h
+    # Nombre de variables du texte du modèle DG : 1 = {{1}} date ; 3 = date, secteurs en chute, perte.
+    whatsapp_variables_dg: int = 1
+
+    @property
+    def whatsapp_configure(self) -> bool:
+        return bool(self.whatsapp_token and self.whatsapp_phone_number_id)
+
     @field_validator(*_CHAMPS_ENTIERS, mode="before")
     @classmethod
     def _vide_vers_defaut(cls, valeur, info):
@@ -86,6 +107,36 @@ class Settings(BaseSettings):
         return bool(self.oracle_user and self.oracle_host and self.oracle_service_name)
 
 
+# Noms du .env du bot WhatsApp existant -> champs de l'application.
+_NOMS_WA = {
+    "WA_TOKEN": "whatsapp_token",
+    "WA_PHONE_NUMBER_ID": "whatsapp_phone_number_id",
+    "WA_API_VERSION": "whatsapp_api_version",
+    "WA_TEMPLATE_LANGUE": "whatsapp_langue",
+}
+
+
+def _valeurs_wa() -> dict:
+    """Lit les lignes WA_…=valeur du .env (sans guillemets ni commentaire)."""
+    valeurs = {}
+    if not ENV_FILE.exists():
+        return valeurs
+    for ligne in ENV_FILE.read_text(encoding="utf-8-sig").splitlines():
+        ligne = ligne.strip()
+        if not ligne or ligne.startswith("#") or "=" not in ligne:
+            continue
+        cle, valeur = ligne.split("=", 1)
+        cle = cle.strip().upper()
+        if cle in _NOMS_WA:
+            valeurs[_NOMS_WA[cle]] = valeur.strip().strip('"').strip("'")
+    return valeurs
+
+
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    s = Settings()
+    # Un champ WHATSAPP_… vide reprend la valeur WA_… correspondante.
+    for champ, valeur in _valeurs_wa().items():
+        if valeur and (not getattr(s, champ) or getattr(s, champ) == Settings.model_fields[champ].default):
+            object.__setattr__(s, champ, valeur)
+    return s

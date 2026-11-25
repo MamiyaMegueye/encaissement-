@@ -8,6 +8,7 @@ from __future__ import annotations
 # code du centre -> (zone, nom du centre)
 CENTRES: dict[str, tuple[str, str]] = {
     "86": ("NKTT NORD", "WAD NAGA"),
+    "57": ("NKTT NORD", "WAD NAGA 2"),
     "48": ("NKTT NORD", "DAR NAIM-SUD 2"),
     "96": ("NKTT NORD", "KSAR"),
     "47": ("NKTT NORD", "TEYARETT 1"),
@@ -29,6 +30,7 @@ CENTRES: dict[str, tuple[str, str]] = {
     "90": ("NKTT SUD", "ARAFAT"),
     "50": ("NKTT SUD", "TARHIL 2"),
     "94": ("NKTT SUD", "EL MINA"),
+    "56": ("NKTT SUD", "EL MINA 2"),
     "45": ("NKTT SUD", "MELLAH 1"),
     "51": ("NKTT SUD", "TARHIL 3"),
     "89": ("NKTT SUD", "RIYAD"),

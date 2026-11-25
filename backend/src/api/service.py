@@ -1172,7 +1172,8 @@ def _fusionner_el_mina(valeurs: dict[str, tuple[int, float]]) -> dict[str, tuple
     return sortie
 
 
-def objectifs_mois(mois: str, centre: str | None = None, zone: str | None = None) -> dict:
+def objectifs_mois(mois: str, centre: str | None = None, zone: str | None = None,
+                   zones_centre: str | None = None) -> dict:
     """Encaissé de chaque centre sur un mois comparé à son objectif mensuel.
 
     Pour le mois en cours, `attendu_pct` est la part du mois déjà écoulée :
@@ -1189,8 +1190,10 @@ def objectifs_mois(mois: str, centre: str | None = None, zone: str | None = None
     _assurer_encaissements(debut, fin)
     # Comme le rapport REALISATION_DES_OBJECTIFS : l'objectif se compare aux
     # encaissements privés (sans l'État), El Mina 2 compté avec El Mina 1.
-    encaisse = _garder_zone(_fusionner_el_mina(store.encaisse_par_centre(debut, fin, "prives")), zone)
-    total = _garder_zone(_fusionner_el_mina(store.encaisse_par_centre(debut, fin)), zone)
+    # Chaque centre seul, comme l'onglet Encaissements : El Mina 2 (56) n'est
+    # plus ajouté à El Mina 1 (94) (décision du 25/11/2026).
+    encaisse = _garder_zone(store.encaisse_par_centre(debut, fin, "prives"), zone)
+    total = _garder_zone(store.encaisse_par_centre(debut, fin), zone)
     try:
         noms = {str(c["centre"]).strip(): c["nom_centre"] for c in centres()}
     except db.BaseIndisponible:
@@ -1201,15 +1204,20 @@ def objectifs_mois(mois: str, centre: str | None = None, zone: str | None = None
     codes = {c for c in table_objectifs if codes_zone is None or c in codes_zone} | set(encaisse) | set(total)
     if centre:
         codes = {centre} & (codes | {centre})
+    # Filtre « Zone » du haut (NKTT NORD, NOUADHIBOU…), plusieurs séparées par des virgules.
+    choix_zones = {z.strip() for z in (zones_centre or "").split(",") if z.strip()}
+    if choix_zones:
+        codes = {c for c in codes if zones.zone_du_centre(c) in choix_zones}
     lignes = []
     for c in codes:
         zone_obj, nom_obj, objectif = table_objectifs.get(c, (None, None, None))
         nb, montant = encaisse.get(c, (0, 0.0))
         montant_total = total.get(c, (0, 0.0))[1]
         montant_etat = montant_total - montant
-        if source_objectifs == "Modèle":
-            # Les objectifs du modèle portent sur tous les encaissements (privés + État).
-            montant = montant_total
+        # Encaissé = tous les encaissements (privés + État), comme l'onglet
+        # Encaissements (décision du 25/11/2026).
+        montant = montant_total
+        nb = total.get(c, (0, 0.0))[0]
         if not objectif and not montant_total:
             continue
         taux = round(100.0 * montant / objectif, 1) if objectif else None
@@ -1224,7 +1232,7 @@ def objectifs_mois(mois: str, centre: str | None = None, zone: str | None = None
         else:
             statut = "Non atteint"
         lignes.append({
-            "zone": zone_obj or zones.zone_du_centre(c), "centre": c, "nom_centre": noms.get(c) or nom_obj,
+            "zone": zones.zone_du_centre(c) or zone_obj, "centre": c, "nom_centre": noms.get(c) or nom_obj,
             "objectif": round(objectif) if objectif else None, "encaisse": round(montant, 3),
             "taux_atteinte": taux, "attendu_pct": attendu if objectif else None,
             "reste": round(max(objectif - montant, 0.0)) if objectif else None,
@@ -1248,6 +1256,70 @@ def objectifs_mois(mois: str, centre: str | None = None, zone: str | None = None
                    "nb_centres": len(lignes),
                    "statuts": [{"statut": k, "nb": v, "pct": round(100.0 * v / len(lignes), 1)} for k, v in statuts.items()]},
     }
+
+
+def realisation_objectifs(mois: str, centre: str | None = None, zones_centre: str | None = None) -> tuple[bytes, str]:
+    """Excel « Réalisation des objectifs » au modèle DSP (bloc par zone, totaux),
+    encaissements privés du 1er au jour (mois en cours) ou du mois entier."""
+    from . import realisation
+    aujourd_hui = date.today()
+    annee, m = evolution.mois_de(mois)
+    if (annee, m) > (aujourd_hui.year, aujourd_hui.month):
+        annee, m = aujourd_hui.year, aujourd_hui.month
+    cle = evolution.cle(annee, m)
+    fichier = objectifs._fichier_dsp(cle)
+    if fichier is None:
+        raise ValueError(f"Aucun fichier d'objectifs pour {cle} (backend/referentiel/objectifs_AAAA-MM.xlsx).")
+    en_cours = (annee, m) == (aujourd_hui.year, aujourd_hui.month)
+    debut, fin = evolution.bornes(annee, m, aujourd_hui.day if en_cours else None)
+    _assurer_encaissements(debut, fin)
+    # Même base que l'onglet Objectifs : tous les encaissements (privés + État).
+    encaisse = {c: v[1] for c, v in store.encaisse_par_centre(debut, fin).items()}
+    centre = str(centre).strip() if centre else None
+    choix = {z.strip() for z in (zones_centre or "").split(",") if z.strip()}
+
+    def garder(code: str) -> bool:
+        if centre and code != centre:
+            return False
+        return not choix or zones.zone_du_centre(code) in choix
+
+    titre = f"Réalisation des objectifs — {evolution.libelle(annee, m)}" + (
+        f" (au {fin.strftime('%d/%m/%Y')})" if en_cours else "")
+    elements = realisation.structure(fichier)
+    contenu = realisation.classeur(elements, encaisse, titre, garder if (centre or choix) else None)
+    # Totaux (Total SNDE de la sélection) pour le message WhatsApp.
+    retenus = [e for e in elements if e["type"] == "centre" and (not (centre or choix) or garder(e["code"]))]
+    _DERNIERS_TOTAUX.update({
+        "libelle": evolution.libelle(annee, m), "fin": fin,
+        "encaisse": sum(encaisse.get(e["code"], 0.0) for e in retenus),
+        "objectif": sum(e["objectif"] or 0.0 for e in retenus)})
+    return contenu, f"realisation_objectifs_{cle}.xlsx"
+
+
+_DERNIERS_TOTAUX: dict = {}
+
+
+def envoyer_realisation_whatsapp(mois: str | None = None, numero_test: str | None = None) -> dict:
+    """Écrit le fichier Réalisation du mois (toute la SNDE) et l'envoie par WhatsApp :
+    {{1}} Bonjour (00 h – 12 h) / Bonsoir, {{2}} mois, {{3}} date, {{4}} taux, {{5}} encaissé, {{6}} objectif."""
+    from . import whatsapp
+    maintenant = datetime.now()
+    mois = mois or maintenant.strftime("%Y-%m")
+    contenu, nom = realisation_objectifs(mois)
+    t = dict(_DERNIERS_TOTAUX)
+    dossier = dossier_rapports_du_jour(maintenant.date())
+    dossier.mkdir(parents=True, exist_ok=True)
+    chemin = dossier / nom
+    chemin.write_bytes(contenu)
+
+    def montant(v):
+        return f"{v:,.0f}".replace(",", " ")
+    taux = (100.0 * t["encaisse"] / t["objectif"]) if t.get("objectif") else 0.0
+    variables = ["Bonjour" if maintenant.hour < 12 else "Bonsoir", t["libelle"],
+                 t["fin"].strftime("%d/%m/%Y"), f"{taux:.2f}".replace(".", ",") + " %",
+                 montant(t["encaisse"]), montant(t["objectif"])]
+    return {"fichier": nom, "variables": variables,
+            "envois": whatsapp.envoyer_realisation(chemin, t["fin"], variables, numero_test)}
 
 
 # --------------------------------------------------------------------------- reçus manuels
@@ -1681,30 +1753,200 @@ def _colonnes_rapport(jour: date, lignes: list[dict]) -> list[tuple]:
     ]
 
 
-def rapport_chutes(jour: date | None = None, centre: str | None = None, zone: str | None = None) -> tuple[bytes, str]:
-    """Classeur des secteurs en chute au jour J (cumul du 1er au jour J), même
-    présentation que chutes_secteur_AAAA-MM-JJ.xlsx."""
+_ORDRE_ZONES = ["NKTT NORD", "NKTT OUEST", "NKTT SUD", "NOUADHIBOU", "INTERIEUR NORD",
+                "INTERIEUR TRARZA", "INTERIEUR SUD", "INTERIEUR EST"]
+
+
+def _cle_zone(zone) -> tuple:
+    return (_ORDRE_ZONES.index(zone) if zone in _ORDRE_ZONES else len(_ORDRE_ZONES), zone or "~")
+
+
+def _texte_caissiers(liste: list, nb: int) -> str:
+    """Une ligne par agent « 12345 NOM PRÉNOM » : les `nb` qui ont le plus encaissé."""
+    return "\n".join(f"{m} {n}".strip() for m, n, _ in liste[:nb])
+
+
+def _donnees_chutes(jour: date | None = None, centre: str | None = None, zone: str | None = None) -> dict:
+    """Tout ce qu'il faut pour les fichiers des chutes au jour J (cumul du 1er
+    au jour J) : synthèse par zone, centres en alerte, secteurs en chute avec
+    les matricules des caissiers."""
     data = alertes_secteurs(jour, centre, zone)
     jour = date.fromisoformat(data["jour"])
-    chutes = [l for l in data["lignes"] if l["statut_code"] == ALERTE_CHUTE]
-    # Regroupé par zone (Nouakchott, Nouadhibou, puis l'intérieur ; sans zone à la
-    # fin), puis à l'intérieur d'une zone de la plus forte perte à la plus faible.
-    ordre_zones = ["NKTT NORD", "NKTT OUEST", "NKTT SUD", "NOUADHIBOU", "INTERIEUR NORD",
-                   "INTERIEUR TRARZA", "INTERIEUR SUD", "INTERIEUR EST"]
-    chutes.sort(key=lambda l: (ordre_zones.index(l["zone"]) if l["zone"] in ordre_zones else len(ordre_zones),
-                               l["zone"] or "~", l["ecart"]))
-    contenu = exports.classeur_beige(f"Chutes {jour:%d-%m-%Y}", _colonnes_rapport(jour, chutes), chutes)
-    return contenu, f"chutes_secteur_{jour.isoformat()}.xlsx"
+    d1 = jour.replace(day=1)
+    lignes = data["lignes"]
+    chutes = [l for l in lignes if l["statut_code"] == ALERTE_CHUTE]
+    chutes.sort(key=lambda l: (_cle_zone(l["zone"]), l["ecart"]))
+    caissiers = store.caissiers_par_secteur(d1, jour)
+    for l in chutes:
+        l["caissiers"] = _texte_caissiers(caissiers.get(l["sect_id"], []), 3)
+
+    # Par centre : tous ses secteurs pour les totaux, ses secteurs en chute pour la perte.
+    par_centre: dict[str, dict] = {}
+    for l in lignes:
+        c = par_centre.setdefault(l["centre"], {
+            "zone": l["zone"], "centre": l["centre"], "nom_centre": l["nom_centre"],
+            "nb_secteurs": 0, "nb_chutes": 0, "cumul_ref": 0.0, "cumul": 0.0, "perte": 0.0,
+            "secteurs_chute": [], "agents": {}})
+        c["nb_secteurs"] += 1
+        c["cumul_ref"] += l["cumul_ref"]
+        c["cumul"] += l["cumul"]
+        if l["statut_code"] == ALERTE_CHUTE:
+            c["nb_chutes"] += 1
+            c["perte"] += l["ecart"]
+            c["secteurs_chute"].append(str(l["secteur"]))
+            for m, n, montant in caissiers.get(l["sect_id"], []):
+                a = c["agents"].setdefault(m, [m, n, 0.0])
+                a[2] += montant
+    for c in par_centre.values():
+        c["ecart"] = round(c["cumul"] - c["cumul_ref"], 2)
+        c["variation_pct"] = _pct(c["ecart"], c["cumul_ref"]) if c["cumul_ref"] else None
+        c["perte"] = round(c["perte"], 2)
+        c["secteurs"] = ", ".join(sorted(c["secteurs_chute"], key=lambda x: (len(x), x)))
+        c["caissiers"] = _texte_caissiers(sorted(c["agents"].values(), key=lambda a: -a[2]), 6)
+    centres_alerte = sorted((c for c in par_centre.values() if c["nb_chutes"]),
+                            key=lambda c: (_cle_zone(c["zone"]), c["perte"]))
+    # Secteurs en chute groupés par centre (dans l'ordre de « Centres en
+    # alerte »), puis du plus fort écart au plus faible dans chaque centre.
+    rang = {str(c["centre"]): i for i, c in enumerate(centres_alerte)}
+    chutes.sort(key=lambda l: (_cle_zone(l["zone"]), rang.get(str(l["centre"]), 9999), l["ecart"]))
+
+    # Par zone.
+    par_zone: dict[str, dict] = {}
+    for c in par_centre.values():
+        z = par_zone.setdefault(c["zone"] or "Sans zone", {
+            "zone": c["zone"] or "Sans zone", "nb_centres": 0, "nb_centres_alerte": 0,
+            "nb_secteurs": 0, "nb_chutes": 0, "cumul_ref": 0.0, "cumul": 0.0, "perte": 0.0})
+        z["nb_centres"] += 1
+        z["nb_centres_alerte"] += 1 if c["nb_chutes"] else 0
+        z["nb_secteurs"] += c["nb_secteurs"]
+        z["nb_chutes"] += c["nb_chutes"]
+        z["cumul_ref"] += c["cumul_ref"]
+        z["cumul"] += c["cumul"]
+        z["perte"] += c["perte"]
+    for z in par_zone.values():
+        z["ecart"] = round(z["cumul"] - z["cumul_ref"], 2)
+        z["variation_pct"] = _pct(z["ecart"], z["cumul_ref"]) if z["cumul_ref"] else None
+        z["perte"] = round(z["perte"], 2)
+    zones_lignes = sorted(par_zone.values(), key=lambda z: _cle_zone(z["zone"] if z["zone"] != "Sans zone" else None))
+
+    p = "du " + _periode(d1, jour)
+    col_zones = [
+        ("zone", "Zone", "texte"),
+        ("nb_centres_alerte", "Centres en alerte", "entier"),
+        ("cumul_ref", "Encaissements de référence", "montant"),
+        ("cumul", f"Encaissements {p}", "montant"),
+        ("ecart", "Écart", "montant"),
+        ("variation_pct", "Variation (%)", "pct"),
+        ("perte", "Perte des secteurs en chute", "montant"),
+    ]
+    col_centres = [
+        ("zone", "Zone", "texte"),
+        ("centre", "Centre", "texte"),
+        ("nom_centre", "Nom du centre", "texte"),
+        ("nb_chutes", "Secteurs en chute", "entier"),
+        ("cumul_ref", "Encaissements de référence", "montant"),
+        ("cumul", f"Encaissements {p}", "montant"),
+        ("ecart", "Écart", "montant"),
+        ("variation_pct", "Variation (%)", "pct"),
+        ("secteurs", "Liste des secteurs", "texte_long"),
+    ]
+    col_detail = _colonnes_rapport(jour, chutes) + [("caissiers", "Caissiers (matricule et nom)", "texte_long")]
+    # Feuille « Secteurs en chute » du fichier DG : vue globale, sans caissiers ni reçus.
+    col_secteurs = [
+        ("zone", "Zone", "texte"),
+        ("centre", "Centre", "texte"),
+        ("nom_centre", "Nom du centre", "texte"),
+        ("secteur", "Secteur", "texte"),
+        ("cumul_ref", "Encaissements de référence", "montant"),
+        ("cumul", f"Encaissements {p}", "montant"),
+        ("ecart", "Écart", "montant"),
+        ("variation_pct", "Variation (%)", "pct"),
+    ]
+    titre = f"Synthèse des chutes d'encaissement au {jour:%d/%m/%Y}"
+    sous_titre = (f"{len(chutes)} secteur(s) en chute dans {len(centres_alerte)} centre(s) · "
+                  f"perte totale {sum(c['perte'] for c in centres_alerte):,.0f} MRU".replace(",", " "))
+    criteres = (f"Critère : encaissements {p} comparés à la même période de M-1 (secteur mensuel) ou M-2 "
+                f"(bimensuel) ; chute si baisse ≥ {abs(SEUIL_ALERTE_CHUTE):.0f} % et référence ≥ "
+                f"{MONTANT_MIN_REFERENCE:,.0f} MRU.".replace(",", " "))
+    return {"jour": jour, "titre": titre, "sous_titre": sous_titre, "criteres": criteres, "periode": p,
+            "col_zones": col_zones, "zones": zones_lignes, "col_centres": col_centres,
+            "centres": centres_alerte, "col_detail": col_detail, "chutes": chutes, "col_secteurs": col_secteurs}
+def _nom_fichier(texte: str) -> str:
+    """Nom sans accents ni espaces, pour les fichiers envoyés (WhatsApp…)."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(texte or "")).encode("ascii", "ignore").decode()
+    return "".join(c if c.isalnum() else "_" for c in t).strip("_").upper() or "CENTRE"
+
+
+def rapport_dg(jour: date | None = None, centre: str | None = None, zone: str | None = None) -> tuple[bytes, str]:
+    """Fichier de la direction : synthèse par zone et par centre, sans détail des secteurs."""
+    d = _donnees_chutes(jour, centre, zone)
+    contenu = exports.classeur_dg(d["titre"], d["sous_titre"], d["criteres"], d["col_zones"], d["zones"],
+                                  d["col_centres"], d["centres"], d["col_secteurs"], d["chutes"])
+    return contenu, f"synthese_chute_encaissement_{d['jour'].isoformat()}.xlsx"
+
+
+def _classeur_centre(d: dict, chutes: list[dict], libelle: str) -> bytes:
+    perte = sum(l["ecart"] for l in chutes)
+    titre = f"Chutes d'encaissement – {libelle} – au {d['jour']:%d/%m/%Y}"
+    sous_titre = (f"{len(chutes)} secteur(s) en chute · perte {perte:,.0f} MRU".replace(",", " ")
+                  if chutes else "Aucun secteur en chute")
+    return exports.classeur_centre(titre, sous_titre, d["criteres"], d["col_detail"], chutes)
+
+
+def rapport_centre(jour: date | None = None, centre: str | None = None, zone: str | None = None) -> tuple[bytes, str]:
+    """Fichier des centres : secteurs en chute de la sélection (un centre, une ou
+    plusieurs zones, ou tout le pays), avec les matricules des caissiers."""
+    d = _donnees_chutes(jour, centre, zone)
+    j = d["jour"].isoformat()
+    if centre:
+        nom = next((c["nom_centre"] for c in d["centres"] if str(c["centre"]) == str(centre)),
+                   zones.CENTRES.get(str(centre), (None, ""))[1] or "")
+        libelle = f"Centre {centre} {nom}".strip()
+        fichier = f"chutes_centre_{centre}_{_nom_fichier(nom)}_{j}.xlsx"
+    elif zone:
+        libelle = "Zone " + ", ".join(z.strip() for z in zone.split(",") if z.strip())
+        fichier = f"chutes_{_nom_fichier(zone)}_{j}.xlsx"
+    else:
+        libelle = "Tous les centres"
+        fichier = f"chutes_centres_{j}.xlsx"
+    return _classeur_centre(d, d["chutes"], libelle), fichier
+
+
+def dossier_rapports_du_jour(jour: date) -> Path:
+    return DOSSIER_RAPPORTS / jour.isoformat()
 
 
 def generer_rapport_chutes(jour: date | None = None) -> Path:
-    """Écrit le rapport du jour dans backend/sorties_alertes (appelé chaque soir à 23 h)."""
-    contenu, nom = rapport_chutes(jour)
-    DOSSIER_RAPPORTS.mkdir(parents=True, exist_ok=True)
-    chemin = DOSSIER_RAPPORTS / nom
-    chemin.write_bytes(contenu)
-    log.info("Rapport des chutes écrit : %s", chemin)
-    return chemin
+    """Chaque soir à 23 h : dans backend/sorties_alertes/AAAA-MM-JJ/, le fichier
+    de la direction (synthese_chute_encaissement_…) et un fichier par centre en alerte
+    (centre_<code>_<nom>_…), prêts à être envoyés à chacun (bot WhatsApp)."""
+    d = _donnees_chutes(jour)
+    dossier = dossier_rapports_du_jour(d["jour"])
+    dossier.mkdir(parents=True, exist_ok=True)
+    # Repartir d'un dossier propre : sinon les fichiers d'une génération
+    # précédente (ancien format, centre qui n'est plus en alerte, ex.
+    # centre_98_TOUJOUNINE) restaient et étaient envoyés par WhatsApp.
+    for ancien in dossier.glob("*.xlsx"):
+        try:
+            ancien.unlink()
+        except OSError as exc:  # fichier ouvert dans Excel, etc.
+            log.warning("Ancien rapport non supprimé %s : %s", ancien.name, exc)
+    j = d["jour"].isoformat()
+    contenu = exports.classeur_dg(d["titre"], d["sous_titre"], d["criteres"], d["col_zones"], d["zones"],
+                                  d["col_centres"], d["centres"], d["col_secteurs"], d["chutes"])
+    chemin_dg = dossier / f"synthese_chute_encaissement_{j}.xlsx"
+    chemin_dg.write_bytes(contenu)
+    par_centre: dict[str, list] = {}
+    for l in d["chutes"]:
+        par_centre.setdefault(str(l["centre"]), []).append(l)
+    for c in d["centres"]:
+        code = str(c["centre"])
+        nom = c["nom_centre"] or ""
+        fichier = dossier / f"centre_{code}_{_nom_fichier(nom)}_{j}.xlsx"
+        fichier.write_bytes(_classeur_centre(d, par_centre.get(code, []), f"Centre {code} {nom}".strip()))
+    log.info("Rapports des chutes écrits dans %s : synthèse DG + %s centre(s)", dossier, len(d["centres"]))
+    return chemin_dg
 
 
 def alerte_secteur_detail(sect_id: str, jour: date | None = None) -> dict:
@@ -1858,3 +2100,27 @@ def compa_versements(annee: int | None = None, centre: str | None = None, zone: 
         "nb_anomalies": sum(1 for r in resultat if r["statut_code"] != "COMPA_OK"),
         "lignes": resultat,
     }
+
+
+
+# --------------------------------------------------------------------------- envoi WhatsApp des rapports
+def envoyer_whatsapp(jour: date | None = None, numero_test: str | None = None, centres: bool = True) -> dict:
+    """Envoie par WhatsApp la synthèse DG du jour (et les fichiers des centres
+    si le modèle des centres est configuré). Les fichiers du jour sont écrits
+    régénérés à chaque envoi. `numero_test` : n'envoie la synthèse qu'à ce
+    numéro (pour essayer le modèle), jamais aux centres."""
+    from . import whatsapp
+    # Sans date : le jour même (cumul du 01 à aujourd'hui), comme la
+    # synthèse DG de la plateforme — et non la veille avant 23 h.
+    jour = jour or date.today()
+    d = _donnees_chutes(jour)
+    j = d["jour"]
+    dossier = dossier_rapports_du_jour(j)
+    # Toujours régénérer : le fichier envoyé = celui extrait de la plateforme.
+    fichier_dg = generer_rapport_chutes(j)
+    perte = sum(l["ecart"] for l in d["chutes"])
+    resultat = {"jour": j.isoformat(), "dg": whatsapp.envoyer_rapport_dg(
+        fichier_dg, j, len(d["chutes"]), perte, numero_test)}
+    if centres and not numero_test:
+        resultat["centres"] = whatsapp.envoyer_rapports_centres(dossier, j)
+    return resultat

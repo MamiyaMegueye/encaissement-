@@ -94,6 +94,9 @@ WHERE s.STR_ID IN (
         FROM {schema}.S_RECAP_CAISSE r
         WHERE r.REC_DATE >= :d0
       )
+   -- Centres sans caisse propre (ex. 57 WAD NAGA 2, 56 EL MINA 2) : leurs
+   -- abonnés paient ailleurs, mais les reçus leur sont rattachés.
+   OR EXISTS (SELECT 1 FROM {schema}.S_ABONNEMENT a WHERE a.STR_ID = s.STR_ID)
 """
 
 
@@ -413,6 +416,29 @@ lignes AS (
            'VALIDE'
     FROM groupes g
     LEFT JOIN majoritaire m ON m.GRP_ID = g.GRP_ID
+    UNION ALL
+    -- 6. Comme l'état du CRM : un reçu en caisse dont le détail porte une
+    --    demande (sans abonné) ET qui a crédité un abonné (mouvement de
+    --    portefeuille 0111) est compté DEUX fois : en devis au centre de la
+    --    demande (cas 3) et ici en règlement au centre de l'abonné crédité.
+    --    Ex. reçu 98260000007313 : 1 112 au 98 (devis) et 1 112 au 44.
+    SELECT /*+ LEADING(r) USE_NL(pf) */
+           TO_CHAR(r.PREC_ID), r.MP_ID, r.BQ_ID, r.MAT_AGENT, r.PREC_NUM_CAISE,
+           r.PREC_TIME, r.PREC_REF_PAY, r.PREC_NOM_PAY_CH,
+           r.jour,
+           -pf.MONTANT,
+           pf.STR_ID,
+           CAST(NULL AS NUMBER),
+           CAST(NULL AS NUMBER),
+           r.dmd_id,
+           r.statut
+    FROM recus r
+    JOIN {S}.S_PORTEFEUILLE pf ON pf.REF_MVT = TO_CHAR(r.PREC_ID) AND pf.CMVT = '0111'
+    WHERE r.statut = 'VALIDE'
+      AND (r.MP_ID IS NULL OR r.MP_ID != 99)
+      AND r.abn_id IS NULL
+      AND r.grp_id IS NULL
+      AND r.dmd_id IS NOT NULL
     UNION ALL
     -- 5. Reçu annulé ou non validé : une ligne par reçu, pour son montant entier
     SELECT TO_CHAR(r.PREC_ID), r.MP_ID, r.BQ_ID, r.MAT_AGENT, r.PREC_NUM_CAISE,

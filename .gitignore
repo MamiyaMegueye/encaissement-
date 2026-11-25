@@ -14,3 +14,13 @@ backend/sorties_alertes/
 
 # Journal du backend
 backend/logs/
+
+# Numéros WhatsApp des destinataires (données personnelles : jamais sur GitHub)
+backend/referentiel/destinataires_whatsapp.xlsx
+
+# Sauvegardes faites avant chaque modification (*.avant_*), copies du .env
+*.avant_*
+backend/.env.*
+# Fichiers verrous Excel, dossiers à supprimer
+~$*
+**/_to_delete/

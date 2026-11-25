@@ -52,6 +52,7 @@ COLONNES = {
         ("num_piece", "N° chèque / pièce", "texte"),
         ("statut", "Statut", "texte"),
         ("secteur", "Secteur", "texte"),
+        ("secteurs_groupement", "Secteurs du groupement", "texte"),
         ("tarif_abonne", "Tarif", "texte"),
         ("statut_abonne", "Statut abonné", "texte"),
         ("montant", "Montant", "montant"),
@@ -403,7 +404,9 @@ _BORD_TOTAL = Border(top=Side(style="thin", color="8A9099"))
 _GRIS_LIGNE_PAIRE = "F6F7F8"
 _GRIS_LIGNE_IMPAIRE = "E9EBEE"
 _FORMAT_MONTANT = "#,##0.00"
-_FORMAT_PCT = '0.0"%"'
+# Vrai format pourcentage (la valeur est divisée par 100 à l'écriture) :
+# un « % » écrit en texte ('0.0"%"') s'affichait ×100 sur téléphone.
+_FORMAT_PCT = "0.0%"
 
 
 def _en_date(valeur):
@@ -450,6 +453,8 @@ def _feuille(ws, nom: str, lignes: list[dict]):
         if genre in ("montant", "pct", "date") and derniere >= 2:
             fmt = {"montant": _FORMAT_MONTANT, "pct": _FORMAT_PCT, "date": "DD/MM/YYYY"}[genre]
             for cellule in ws[lettre][1:]:
+                if genre == "pct" and isinstance(cellule.value, (int, float)):
+                    cellule.value = cellule.value / 100
                 cellule.number_format = fmt
         largeur = len(libelle)
         for ligne in lignes[:500]:
@@ -694,6 +699,8 @@ def classeur_beige(titre: str, colonnes: list[tuple], lignes: list[dict]) -> byt
         lettre = get_column_letter(i)
         fmt = {"montant": _FORMAT_MONTANT, "pct": _FORMAT_PCT, "date": "DD/MM/YYYY", "entier": "#,##0"}.get(genre)
         for cellule in ws[lettre][1:]:
+            if genre == "pct" and isinstance(cellule.value, (int, float)):
+                cellule.value = cellule.value / 100
             if fmt:
                 cellule.number_format = fmt
             cellule.border = Border(bottom=_BRUN_FIN)
@@ -736,3 +743,278 @@ def classeur_beige(titre: str, colonnes: list[tuple], lignes: list[dict]) -> byt
     tampon = io.BytesIO()
     wb.save(tampon)
     return tampon.getvalue()
+
+
+# --------------------------------------------------------------------------- rapport des chutes pour la direction
+def _pct_texte(v: float) -> str:
+    """12.2 -> « 12,2 % » ; -60.8 -> « -60,8 % »."""
+    return f"{v:.1f}".replace(".", ",") + " %"
+
+
+def _tableau_beige(ws, ligne: int, colonnes: list[tuple], lignes: list[dict], total: bool = True) -> int:
+    """Écrit un tableau beige (en-tête, lignes alternées, TOTAL) à partir de la
+    ligne `ligne` ; retourne la première ligne libre après le tableau."""
+    # Colonne « Perte des secteurs en chute » : bien séparée de l'Écart
+    # (fond rosé, texte rouge, trait épais à gauche).
+    sep = Side(style="medium", color="B3261E")
+    fond_perte_ent = PatternFill("solid", fgColor="F2C9C4")
+    fond_perte = PatternFill("solid", fgColor="FBE9E7")
+    for i, (cle_e, libelle, _) in enumerate(colonnes, start=1):
+        c = ws.cell(row=ligne, column=i, value=libelle)
+        c.fill = _BEIGE_ENTETE
+        c.font = Font(bold=True, color=_BRUN_TEXTE)
+        c.border = Border(top=_BRUN_BORD, bottom=_BRUN_BORD, left=_BRUN_FIN, right=_BRUN_FIN)
+        if cle_e == "perte":
+            c.fill = fond_perte_ent
+            c.font = Font(bold=True, color="8C1D18")
+            c.border = Border(top=_BRUN_BORD, bottom=_BRUN_BORD, left=sep, right=_BRUN_FIN)
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[ligne].height = 32
+    rouge = Font(color="B3261E")
+    # Pourcentages : vraie valeur % (s'affiche bien aussi sur téléphone)
+    formats = {"montant": _FORMAT_MONTANT, "pct": _FORMAT_PCT, "entier": "#,##0", "date": "DD/MM/YYYY"}
+    for n, donnee in enumerate(lignes, start=1):
+        fond = PatternFill(start_color=_BEIGE_PAIRE if n % 2 else _BEIGE_IMPAIRE,
+                           end_color=_BEIGE_PAIRE if n % 2 else _BEIGE_IMPAIRE, fill_type="solid")
+        for i, (cle, _, genre) in enumerate(colonnes, start=1):
+            v = donnee.get(cle)
+            val = _en_date(v) if genre == "date" else v
+            if genre == "pct" and isinstance(val, (int, float)):
+                # Texte « 12,2 % » : s'affiche pareil partout (iPhone, WhatsApp,
+                # Excel) ; un format % numérique était mal rendu sur téléphone.
+                val = _pct_texte(val)
+            c = ws.cell(row=ligne + n, column=i, value=val)
+            c.fill = fond
+            c.border = Border(bottom=_BRUN_FIN)
+            if cle == "perte":
+                c.fill = fond_perte
+                c.border = Border(bottom=_BRUN_FIN, left=sep)
+            if genre in formats:
+                c.number_format = formats[genre]
+            # Tout en haut de la cellule : les lignes à plusieurs caissiers restent lisibles.
+            c.alignment = Alignment(vertical="top", wrap_text=genre == "texte_long",
+                                    horizontal="right" if genre == "pct" else None)
+            if cle in ("ecart", "variation_pct", "perte") and isinstance(v, (int, float)) and v < 0:
+                c.font = Font(color="B3261E", bold=(cle == "perte"))
+    fin = ligne + len(lignes)
+    if total and lignes:
+        fin += 1
+        for i, (cle, _, genre) in enumerate(colonnes, start=1):
+            if i == 1:
+                v = "TOTAL"
+            elif cle == "variation_pct" and any(c[0] == "cumul_ref" for c in colonnes):
+                # Variation globale : sur les totaux, pas la somme des pourcentages.
+                ref = sum(l.get("cumul_ref") or 0 for l in lignes)
+                act = sum(l.get("cumul") or 0 for l in lignes)
+                v = round((act - ref) / ref * 100, 1) if ref else None
+            elif genre in ("montant", "entier") and cle not in ("taux",):
+                v = round(sum(l.get(cle) or 0 for l in lignes if isinstance(l.get(cle), (int, float))), 2)
+            else:
+                v = None
+            if genre == "pct" and isinstance(v, (int, float)):
+                v = _pct_texte(v)
+            c = ws.cell(row=fin, column=i, value=v)
+            c.fill = _BEIGE_TOTAL
+            c.font = Font(bold=True, color=_BRUN_TEXTE)
+            c.border = Border(top=_BRUN_BORD, bottom=_BRUN_BORD)
+            if cle == "perte":
+                c.fill = fond_perte_ent
+                c.font = Font(bold=True, color="8C1D18")
+                c.border = Border(top=_BRUN_BORD, bottom=_BRUN_BORD, left=sep)
+            if genre in formats:
+                c.number_format = formats[genre]
+    return fin + 2
+
+
+def _largeurs(ws, colonnes_par_tableau: list[list[tuple]], donnees: list[list[dict]], maxi: int = 45):
+    largeurs: dict[int, int] = {}
+    for colonnes, lignes in zip(colonnes_par_tableau, donnees):
+        for i, (cle, libelle, genre) in enumerate(colonnes, start=1):
+            l = min(len(libelle), 22)
+            for d in lignes[:300]:
+                v = d.get(cle)
+                texte = f"{v:,.2f}" if isinstance(v, float) else str(v if v is not None else "")
+                l = max(l, max((len(x) for x in texte.split("\n")), default=0))
+            largeurs[i] = max(largeurs.get(i, 0), min(l + 3, maxi))
+    for i, w in largeurs.items():
+        ws.column_dimensions[get_column_letter(i)].width = max(w, 10)
+
+
+def _entete_feuille(ws, titre: str, sous_titre: str, criteres: str):
+    ws["A1"] = titre
+    ws["A1"].font = Font(bold=True, size=15, color=_BRUN_TEXTE)
+    ws["A2"] = sous_titre
+    ws["A2"].font = Font(italic=True, color="6B5A3A")
+    ws["A3"] = criteres
+    ws["A3"].font = Font(size=9, color="8A7A5A")
+    ws.sheet_view.showGridLines = False
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+
+
+def _octets(wb) -> bytes:
+    tampon = io.BytesIO()
+    wb.save(tampon)
+    return tampon.getvalue()
+
+
+def _tableau_blocs_zone(ws, colonnes: list[tuple], lignes: list[dict]) -> int:
+    """Secteurs en chute présentés par blocs de zone (comme un rapport papier) :
+    titre de la zone, en-tête, secteurs groupés par centre avec un sous-total
+    par centre, « Total zone » en bas du bloc, une ligne vide entre les zones,
+    puis le TOTAL GÉNÉRAL. Mêmes couleurs beige que le reste du classeur."""
+    cols = [c for c in colonnes if c[0] != "zone"]          # la zone est dans le titre du bloc
+    nb = len(cols)
+    formats = {"montant": _FORMAT_MONTANT, "entier": "#,##0"}
+    larg_ws = {}
+    ordre_z = []
+    for l in lignes:
+        z = l.get("zone") or "Sans zone"
+        if z not in ordre_z:
+            ordre_z.append(z)
+
+    def _somme(lst, cle):
+        return round(sum(x.get(cle) or 0 for x in lst if isinstance(x.get(cle), (int, float))), 2)
+
+    def _ligne_total(r, libelle, lst, fond, gras_taille=11, couleur=_BRUN_TEXTE, bord=_BRUN_BORD):
+        ref, act = _somme(lst, "cumul_ref"), _somme(lst, "cumul")
+        for i, (cle, _, genre) in enumerate(cols, start=1):
+            if i == 1:
+                v = libelle
+            elif cle == "variation_pct":
+                v = _pct_texte(round((act - ref) / ref * 100, 1)) if ref else None
+            elif genre in ("montant", "entier") and cle not in ("taux",):
+                v = _somme(lst, cle)
+            else:
+                v = None
+            c = ws.cell(row=r, column=i, value=v)
+            c.fill = fond
+            c.font = Font(bold=True, color=couleur, size=gras_taille)
+            c.border = Border(top=bord, bottom=bord)
+            if genre in formats:
+                c.number_format = formats[genre]
+            c.alignment = Alignment(horizontal="right" if genre in ("montant", "entier", "pct") else "left",
+                                    vertical="center")
+            if cle in ("ecart",) and isinstance(v, (int, float)) and v < 0:
+                c.font = Font(bold=True, color="B3261E", size=gras_taille)
+        ws.row_dimensions[r].height = 20
+
+    r = 3
+    for z in ordre_z:
+        lz = [l for l in lignes if (l.get("zone") or "Sans zone") == z]
+        # Titre du bloc
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=nb)
+        c = ws.cell(row=r, column=1, value=f"Zone {z} — {len(lz)} secteur(s) en chute")
+        c.font = Font(bold=True, size=12, color=_BRUN_TEXTE)
+        c.fill = _BEIGE_TOTAL
+        c.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        for i in range(1, nb + 1):
+            ws.cell(row=r, column=i).border = Border(top=_BRUN_BORD, bottom=_BRUN_BORD)
+        ws.row_dimensions[r].height = 22
+        r += 1
+        # En-tête
+        for i, (_, libelle, _) in enumerate(cols, start=1):
+            c = ws.cell(row=r, column=i, value=libelle)
+            c.fill = _BEIGE_ENTETE
+            c.font = Font(bold=True, color=_BRUN_TEXTE)
+            c.border = Border(top=_BRUN_BORD, bottom=_BRUN_BORD, left=_BRUN_FIN, right=_BRUN_FIN)
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.row_dimensions[r].height = 30
+        r += 1
+        # Secteurs, groupés par centre
+        centres = []
+        for l in lz:
+            if l.get("centre") not in centres:
+                centres.append(l.get("centre"))
+        n = 0
+        for ce in centres:
+            lc = [l for l in lz if l.get("centre") == ce]
+            for l in lc:
+                n += 1
+                fond = PatternFill("solid", fgColor=_BEIGE_PAIRE if n % 2 else _BEIGE_IMPAIRE)
+                for i, (cle, _, genre) in enumerate(cols, start=1):
+                    v = l.get(cle)
+                    if genre == "pct" and isinstance(v, (int, float)):
+                        v = _pct_texte(v)
+                    c = ws.cell(row=r, column=i, value=v)
+                    c.fill = fond
+                    c.border = Border(bottom=_BRUN_FIN)
+                    if genre in formats:
+                        c.number_format = formats[genre]
+                    c.alignment = Alignment(horizontal="right" if genre in ("montant", "entier", "pct") else "left",
+                                            vertical="center", indent=1 if genre not in ("montant", "entier", "pct") else 0)
+                    raw = l.get(cle)
+                    if cle in ("ecart", "variation_pct") and isinstance(raw, (int, float)) and raw < 0:
+                        c.font = Font(color="B3261E")
+                ws.row_dimensions[r].height = 18
+                r += 1
+            if len(centres) > 1 or True:
+                nom = lc[0].get("nom_centre") or ce
+                _ligne_total(r, f"Total {nom}", lc, PatternFill("solid", fgColor="EADBBB"),
+                             bord=_BRUN_FIN)
+                r += 1
+        _ligne_total(r, f"Total zone {z}", lz, _BEIGE_TOTAL, gras_taille=11)
+        r += 2                                            # ligne vide entre les zones
+    if lignes:
+        _ligne_total(r, "TOTAL GÉNÉRAL", lignes, _BEIGE_TOTAL, gras_taille=12,
+                     bord=Side(style="medium", color="9C7F45"))
+    # largeurs aérées
+    for i, (cle, libelle, genre) in enumerate(cols, start=1):
+        l = max([len(libelle[:22])] + [len(f"{x.get(cle):,.2f}") if isinstance(x.get(cle), float)
+                                         else len(str(x.get(cle) or "")) for x in lignes[:300]])
+        ws.column_dimensions[get_column_letter(i)].width = min(max(l + 6, 12), 40)
+    ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width, 26)
+    return r
+
+
+def classeur_dg(titre: str, sous_titre: str, criteres: str, col_zones: list[tuple], zones_lignes: list[dict],
+                col_centres: list[tuple], centres_lignes: list[dict],
+                col_secteurs: list[tuple] | None = None, secteurs_lignes: list[dict] | None = None) -> bytes:
+    """Fichier de la direction : feuille « Synthèse DG » (vue par zone, seule)
+    et feuille « Centres en alerte » (un centre par ligne, avec les caissiers).
+    Pas de ligne de résumé ni de critère en en-tête : seulement le titre."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Synthèse DG"
+    _entete_feuille(ws, titre, "", "")
+    _tableau_beige(ws, 3, col_zones, zones_lignes)
+    _largeurs(ws, [col_zones], [zones_lignes])
+    ws.freeze_panes = "A4"
+
+    wc = wb.create_sheet("Centres en alerte")
+    _entete_feuille(wc, "Centres en alerte", "", "")
+    fin = _tableau_beige(wc, 3, col_centres, centres_lignes)
+    _largeurs(wc, [col_centres], [centres_lignes])
+    wc.freeze_panes = "A4"
+    if centres_lignes:
+        wc.auto_filter.ref = f"A3:{get_column_letter(len(col_centres))}{fin - 3}"
+    wc.print_title_rows = "3:3"
+
+    if col_secteurs:
+        # Vue globale par secteur : une ligne par secteur en chute, toutes zones.
+        lignes = secteurs_lignes or []
+        wsec = wb.create_sheet("Secteurs en chute")
+        _entete_feuille(wsec, "Secteurs en chute", "", "")
+        # Présentation par blocs de zone, secteurs groupés par centre
+        _tableau_blocs_zone(wsec, col_secteurs, lignes)
+        if not lignes:
+            wsec.cell(row=3, column=1, value="Aucun secteur en chute.")
+    return _octets(wb)
+
+
+def classeur_centre(titre: str, sous_titre: str, criteres: str, colonnes: list[tuple], lignes: list[dict]) -> bytes:
+    """Fichier d'un centre (ou de la sélection filtrée) : ses secteurs en chute
+    avec les matricules des caissiers."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Secteurs en chute"
+    _entete_feuille(ws, titre, sous_titre, criteres)
+    fin = _tableau_beige(ws, 5, colonnes, lignes)
+    _largeurs(ws, [colonnes], [lignes])
+    ws.freeze_panes = "A6"
+    if lignes:
+        ws.auto_filter.ref = f"A5:{get_column_letter(len(colonnes))}{fin - 3}"
+    ws.print_title_rows = "5:5"
+    return _octets(wb)

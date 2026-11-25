@@ -89,6 +89,7 @@ export const COLONNES = {
     { cle: 'tireur', libelle: 'Tireur', type: 'texte' },
     { cle: 'statut', libelle: 'Statut', type: 'statut', code: 'statut' },
     { cle: 'secteur', libelle: 'Secteur', type: 'texte' },
+    { cle: 'secteurs_groupement', libelle: 'Secteurs du groupement', type: 'texte' },
     { cle: 'tarif_abonne', libelle: 'Tarif', type: 'texte' },
     { cle: 'statut_abonne', libelle: 'Statut abonné', type: 'texte' },
     { cle: 'montant', libelle: 'Montant', type: 'montant', total: true },

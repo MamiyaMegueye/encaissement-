@@ -123,7 +123,8 @@ async def _boucle_rapport_chutes():
     while True:
         maintenant = datetime.now()
         cible = maintenant.replace(hour=service.HEURE_RAPPORT, minute=0, second=0, microsecond=0)
-        deja = (service.DOSSIER_RAPPORTS / f"chutes_secteur_{maintenant.date().isoformat()}.xlsx").exists()
+        jour_dg = maintenant.date().isoformat()
+        deja = (service.dossier_rapports_du_jour(maintenant.date()) / f"synthese_chute_encaissement_{jour_dg}.xlsx").exists()
         if maintenant >= cible and deja:
             cible += timedelta(days=1)
         if cible > maintenant:
@@ -132,6 +133,11 @@ async def _boucle_rapport_chutes():
         for _ in range(60):  # données encore en chargement : on réessaie chaque minute, 1 h au plus
             try:
                 await asyncio.to_thread(service.generer_rapport_chutes, jour)
+                if get_settings().whatsapp_envoi_auto:
+                    try:
+                        await asyncio.to_thread(service.envoyer_whatsapp, jour)
+                    except Exception as exc:  # l'envoi ne doit pas relancer l'écriture du rapport
+                        log.warning("Envoi WhatsApp du rapport impossible : %s", exc)
                 break
             except service.ChargementEnCours:
                 await asyncio.sleep(60)
@@ -139,6 +145,37 @@ async def _boucle_rapport_chutes():
                 log.warning("Rapport des chutes non écrit : %s", exc)
                 await asyncio.sleep(60)
         await asyncio.sleep(60)
+
+
+HEURE_RECHARGEMENT_MOIS = 22  # avant le rapport de 23 h
+
+
+async def _boucle_rechargement_mois():
+    """Chaque soir à 22 h : relit dans Oracle les encaissements du mois en cours
+    (du 1er à hier ; les 3 premiers jours du mois, le mois précédent aussi),
+    semaine par semaine. Les changements faits après coup dans le CRM
+    (abonné changé de centre, reçu complété, portefeuille) sont ainsi repris
+    et l'application reste égale à l'état des encaissements du CRM."""
+    while True:
+        maintenant = datetime.now()
+        cible = maintenant.replace(hour=HEURE_RECHARGEMENT_MOIS, minute=0, second=0, microsecond=0)
+        if cible <= maintenant:
+            cible += timedelta(days=1)
+        await asyncio.sleep((cible - maintenant).total_seconds())
+        hier = date.today() - timedelta(days=1)
+        debut = hier.replace(day=1)
+        if date.today().day <= 3:
+            debut = (debut - timedelta(days=1)).replace(day=1)
+        d = debut
+        while d <= hier:
+            f = min(d + timedelta(days=6), hier)
+            try:
+                await asyncio.to_thread(service.synchroniser, d, f, ("encaissements",))
+                log.info("Rechargement du soir : encaissements du %s au %s relus", d, f)
+            except Exception as exc:  # une semaine en échec n'arrête pas les autres
+                log.warning("Rechargement du soir %s – %s impossible : %s", d, f, exc)
+            d = f + timedelta(days=1)
+            await asyncio.sleep(5)
 
 
 # Un flux temps réel reste ouvert tant que le navigateur écoute. Or uvicorn
@@ -176,11 +213,13 @@ async def lifespan(app: FastAPI):
     _fermer_les_flux_a_l_arret()
     tache = asyncio.create_task(_boucle_rafraichissement())
     tache_rapport = asyncio.create_task(_boucle_rapport_chutes())
+    tache_mois = asyncio.create_task(_boucle_rechargement_mois())
     log.info("Rafraîchissement toutes les %s minute(s)", settings.refresh_interval_minutes)
     yield
     arret["demande"] = True
     tache.cancel()
     tache_rapport.cancel()
+    tache_mois.cancel()
     with suppress(asyncio.CancelledError):
         await tache
     with suppress(asyncio.CancelledError):
@@ -399,20 +438,61 @@ async def marquer_secteurs_vus(request: Request):
     return _json({"ok": True, "nb": len(ids)})
 
 
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@app.get("/api/alertes_secteurs/export_dg.xlsx")
+def export_alertes_dg(jour: date | None = _JOUR_ALERTE, centre: str | None = _CENTRE,
+                      zone_centre: str | None = Query(None, max_length=300)):
+    """Fichier de la direction : synthèse par zone et par centre (sans détail des secteurs)."""
+    contenu, nom = service.rapport_dg(jour, _centre(centre), zone_centre)
+    return Response(contenu, media_type=_XLSX, headers={"Content-Disposition": f'attachment; filename="{nom}"'})
+
+
+@app.get("/api/alertes_secteurs/export_centre.xlsx")
 @app.get("/api/alertes_secteurs/export.xlsx")
-def export_alertes_secteurs(jour: date | None = _JOUR_ALERTE, centre: str | None = _CENTRE,
-                            zone_centre: str | None = Query(None, max_length=300)):
-    """Secteurs en chute au jour J, cumul du 1er au jour J (format chutes_secteur_AAAA-MM-JJ.xlsx)."""
-    contenu, nom = service.rapport_chutes(jour, _centre(centre), zone_centre)
-    return Response(contenu, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f'attachment; filename="{nom}"'})
+def export_alertes_centre(jour: date | None = _JOUR_ALERTE, centre: str | None = _CENTRE,
+                          zone_centre: str | None = Query(None, max_length=300)):
+    """Fichier des centres : secteurs en chute de la sélection (centre, zones ou tout le pays)."""
+    contenu, nom = service.rapport_centre(jour, _centre(centre), zone_centre)
+    return Response(contenu, media_type=_XLSX, headers={"Content-Disposition": f'attachment; filename="{nom}"'})
 
 
-@app.get("/api/compa_versements")
-def get_compa_versements(annee: int | None = Query(None, ge=2000, le=2100), centre: str | None = _CENTRE,
-                         zone_centre: str | None = Query(None, max_length=300)):
-    """Par centre : espèces encaissées et versées sur l'année, mois sans versement et écart."""
-    return _json(service.compa_versements(annee, _centre(centre), zone_centre))
+@app.post("/api/whatsapp/test")
+def tester_whatsapp(numero: str = Query(..., pattern=r"^\d{8,15}$",
+                                        description="Numéro au format international, sans + ni espaces (ex. 22236123456)"),
+                    jour: date | None = _JOUR_ALERTE):
+    """Envoie la synthèse DG du jour à ce seul numéro, pour essayer le modèle WhatsApp."""
+    from .whatsapp import ErreurWhatsApp
+    try:
+        return _json(service.envoyer_whatsapp(jour, numero_test=numero))
+    except ErreurWhatsApp as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/whatsapp/realisation")
+def envoyer_realisation(numero: str | None = Query(None, pattern=r"^\d{8,15}$",
+                                                   description="Numéro de test (222…) ; vide : destinataires DG"),
+                        mois: str | None = Query(None, pattern=r"^\d{4}-\d{2}$")):
+    """Envoie la réalisation des objectifs (fichier de l'onglet Objectifs) par WhatsApp."""
+    from .whatsapp import ErreurWhatsApp
+    try:
+        with service.en_attente():
+            return _json(service.envoyer_realisation_whatsapp(mois, numero))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ErreurWhatsApp as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/whatsapp/envoyer")
+def envoyer_whatsapp(jour: date | None = _JOUR_ALERTE):
+    """Envoie maintenant les rapports du jour à tous les destinataires du fichier."""
+    from .whatsapp import ErreurWhatsApp
+    try:
+        return _json(service.envoyer_whatsapp(jour))
+    except ErreurWhatsApp as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.get("/api/alertes_secteurs/planifies")
@@ -679,22 +759,36 @@ def export_evolution_annee(annee: int | None = Query(None, ge=2000, le=2100), da
 
 @app.get("/api/encaissements/objectifs")
 def get_objectifs(mois: str | None = _MOIS, date_fin: date | None = _FIN, centre: str | None = _CENTRE,
-                  zone: str | None = _ZONE):
+                  zone: str | None = _ZONE, zone_centre: str | None = Query(None, max_length=300)):
     """Encaissé de chaque centre sur le mois comparé à son objectif mensuel."""
     mois = mois or (date_fin or date.today()).strftime("%Y-%m")
-    return _json(service.objectifs_mois(mois, _centre(centre), zone))
+    return _json(service.objectifs_mois(mois, _centre(centre), zone, zone_centre))
+
+
+@app.get("/api/encaissements/objectifs/realisation")
+def export_realisation(mois: str | None = _MOIS, date_fin: date | None = _FIN, centre: str | None = _CENTRE,
+                       zone_centre: str | None = Query(None, max_length=300)):
+    """Réalisation des objectifs au modèle DSP (EXP, CENTRE, Encais., Objectifs, T° Réalis.)."""
+    mois = mois or (date_fin or date.today()).strftime("%Y-%m")
+    try:
+        with service.en_attente():
+            contenu, nom = service.realisation_objectifs(mois, _centre(centre), zone_centre)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(content=contenu, media_type=_MIME_XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="{nom}"'})
 
 
 @app.get("/api/encaissements/objectifs/export")
 def export_objectifs(mois: str | None = _MOIS, date_fin: date | None = _FIN, centre: str | None = _CENTRE,
-                     zone: str | None = _ZONE):
+                     zone: str | None = _ZONE, zone_centre: str | None = Query(None, max_length=300)):
     """Le tableau des objectifs du mois en Excel."""
     mois = mois or (date_fin or date.today()).strftime("%Y-%m")
     with service.en_attente():
-        r = service.objectifs_mois(mois, _centre(centre), zone)
+        r = service.objectifs_mois(mois, _centre(centre), zone, zone_centre)
     colonnes = [("zone", "Zone", "texte"), ("centre", "Centre", "texte"), ("nom_centre", "Nom du centre", "texte"),
                 ("objectif", "Objectif du mois", "montant"),
-                ("encaisse", "Encaissé privé" + (f" (au {r['jour']})" if r["en_cours"] else ""), "montant"),
+                ("encaisse", "Encaissé" + (f" (au {r['jour']})" if r["en_cours"] else ""), "montant"),
                 ("taux_atteinte", "Taux d'atteinte (%)", "pct"), ("reste", "Reste à encaisser", "montant"),
                 ("depassement", "Dépassement", "montant"), ("etat", "État", "montant"),
                 ("total", "Total (privé + État)", "montant"), ("statut", "Statut", "texte")]

@@ -173,7 +173,14 @@ export function urlExportComparaisonMois(filtres, mois) {
 }
 
 export function urlExportObjectifs(filtres, mois) {
-  return `/api/encaissements/objectifs/export?${requete({ centre: filtres?.centre, zone: filtres?.zone, segment: filtres?.segment }, { mois })}`;
+  const zc = filtres?.zones?.length ? { zone_centre: filtres.zones.join(',') } : {};
+  return `/api/encaissements/objectifs/export?${requete({ centre: filtres?.centre, zone: filtres?.zone, segment: filtres?.segment }, { mois, ...zc })}`;
+}
+
+/** Réalisation des objectifs au modèle DSP (bloc par zone). */
+export function urlExportRealisation(filtres, mois) {
+  const zc = filtres?.zones?.length ? { zone_centre: filtres.zones.join(',') } : {};
+  return `/api/encaissements/objectifs/realisation?${requete({ centre: filtres?.centre }, { mois, ...zc })}`;
 }
 
 export function urlExportEvolution(filtres) {

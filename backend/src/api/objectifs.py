@@ -108,11 +108,80 @@ from pathlib import Path as _Path
 
 _SORTIES_MODELE = _Path(__file__).resolve().parents[2] / "modele_objectifs" / "sorties"
 # L'écran compte El Mina 2 avec El Mina 1 : leurs objectifs sont additionnés.
-_FUSION_ECRAN = {"56": "94"}
+# Plus de fusion (25/11/2026) : El Mina 2 (56) a sa ligne et son objectif propres.
+_FUSION_ECRAN: dict[str, str] = {}
+
+
+# --------------------------------------------------------------------------- fichier DSP
+# Nouveaux objectifs fournis en Excel (même forme que « Obj.xlsx » de la DSP :
+# un titre de zone, puis lignes EXP | CENTRE | Objectifs, puis « Total … »).
+# Déposer le fichier dans backend/referentiel/objectifs_AAAA-MM.xlsx : il vaut
+# pour ce mois et les suivants, jusqu'au prochain fichier. Il passe avant le
+# modèle et avant la table OBJECTIFS ci-dessus.
+_REFERENTIEL = _Path(__file__).resolve().parents[2] / "referentiel"
+
+
+def _nettoyer(texte) -> str:
+    return " ".join(str(texte or "").replace("\xa0", " ").split())
+
+
+def lire_fichier_objectifs(chemin) -> dict[str, tuple[str | None, str | None, float | None]]:
+    """Lit un fichier d'objectifs DSP : code centre -> (zone, nom, objectif)."""
+    from openpyxl import load_workbook
+    wb = load_workbook(chemin, read_only=True, data_only=True)
+    table: dict[str, tuple[str | None, str | None, float | None]] = {}
+    try:
+        ws = wb.worksheets[0]
+        zone = None
+        for ligne in ws.iter_rows(values_only=True):
+            cellules = [c for c in ligne if c is not None and str(c).strip() != ""]
+            if not cellules:
+                continue
+            code, nom, valeur = (list(ligne) + [None] * 4)[1:4] if len(ligne) >= 4 else (None, None, None)
+            if isinstance(code, (int, float)) or (isinstance(code, str) and code.strip().isdigit()):
+                try:
+                    objectif = float(valeur) if valeur not in (None, "") else None
+                except (TypeError, ValueError):
+                    objectif = None
+                origine = str(int(float(code)))
+                c = _FUSION_ECRAN.get(origine, origine)   # El Mina 2 ajouté à El Mina 1
+                deja = (table.get(c) or (None, None, 0.0))[2] or 0.0
+                nom_c = _nettoyer(nom) or None
+                if origine != c and c in table:           # garder le nom d'El Mina 1
+                    nom_c = table[c][1] or nom_c
+                table[c] = (zone, nom_c, (deja + objectif) if objectif is not None else (deja or None))
+            elif isinstance(code, str):
+                lib = _nettoyer(code)
+                if lib and not lib.upper().startswith(("TOTAL", "EXP")) and nom is None:
+                    zone = lib                 # titre de zone
+    finally:
+        wb.close()
+    return table
+
+
+def _fichier_dsp(mois: str):
+    """Dernier fichier referentiel/objectifs_AAAA-MM.xlsx dont le mois <= mois."""
+    if not _REFERENTIEL.is_dir():
+        return None
+    candidats = []
+    for f in _REFERENTIEL.glob("objectifs_*.xlsx"):
+        cle = f.stem.replace("objectifs_", "")
+        if len(cle) == 7 and cle[4] == "-" and cle.replace("-", "").isdigit() and cle <= mois \
+                and not f.name.startswith("~$"):
+            candidats.append((cle, f))
+    return max(candidats)[1] if candidats else None
 
 
 def pour_mois(mois: str) -> tuple[dict[str, tuple[str | None, str | None, float | None]], str]:
-    """Objectifs du mois (AAAA-MM) et leur source : « Modèle » ou « DSP »."""
+    """Objectifs du mois (AAAA-MM) et leur source : « DSP » ou « Modèle »."""
+    fichier = _fichier_dsp(mois)
+    if fichier is not None:
+        try:
+            table = lire_fichier_objectifs(fichier)
+            if table:
+                return table, "DSP"
+        except Exception:  # fichier ouvert / illisible : on retombe sur le reste
+            pass
     chemin = _SORTIES_MODELE / f"objectifs_{mois}.csv"
     if not chemin.exists():
         return OBJECTIFS, "DSP"
