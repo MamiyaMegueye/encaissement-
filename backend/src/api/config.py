@@ -65,10 +65,20 @@ class Settings(BaseSettings):
     # {{3}} date d'arrêté, {{4}} taux SNDE, {{5}} encaissé, {{6}} objectif.
     whatsapp_modele_realisation: str = "realisation_objectifs"
     whatsapp_langue_realisation: str = ""  # vide : même langue que WHATSAPP_LANGUE
+    # Journal du webhook partagé (snde-bot) : chaque message envoyé y est noté
+    # pour apparaître dans « Conversations ». Vide : rien n'est noté.
+    whatsapp_journal_url: str = ""
+    whatsapp_journal_cle: str = ""
+    whatsapp_journal_auteur: str = "mamiye"
     whatsapp_langue: str = "en"           # code langue du modèle dans le Gestionnaire WhatsApp
     whatsapp_envoi_auto: bool = False     # true : envoi automatique après le rapport de 23 h
     # Nombre de variables du texte du modèle DG : 1 = {{1}} date ; 3 = date, secteurs en chute, perte.
     whatsapp_variables_dg: int = 1
+    # Forme des variables du modèle DG : « date » (ci-dessus) ou « salut_mois_date »
+    # = {{1}} Bonjour/Bonsoir, {{2}} mois (novembre 2026), {{3}} date (22/11/2026).
+    whatsapp_format_dg: str = "date"
+    # Demande d'explication scannée (PDF) envoyée au DG : {{1}} = personne concernée
+    whatsapp_modele_demande: str = "demande_explication_dg"
 
     @property
     def whatsapp_configure(self) -> bool:
@@ -113,6 +123,9 @@ _NOMS_WA = {
     "WA_PHONE_NUMBER_ID": "whatsapp_phone_number_id",
     "WA_API_VERSION": "whatsapp_api_version",
     "WA_TEMPLATE_LANGUE": "whatsapp_langue",
+    "WA_JOURNAL_URL": "whatsapp_journal_url",
+    "WA_JOURNAL_CLE": "whatsapp_journal_cle",
+    "WA_JOURNAL_AUTEUR": "whatsapp_journal_auteur",
 }
 
 

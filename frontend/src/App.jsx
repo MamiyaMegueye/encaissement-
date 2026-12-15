@@ -247,7 +247,7 @@ export default function App() {
   };
   const listeAnnees = useMemo(() => {
     const courante = new Date().getFullYear();
-    return Array.from({ length: 4 }, (_, i) => String(courante - i));
+    return Array.from({ length: courante - 2022 + 1 }, (_, i) => String(courante - i)); // de l'année en cours jusqu'à 2022
   }, []);
   const anneeCandidate = filtres.dateDebut.slice(0, 4);
   const bornesAnneeCandidate = bornesAnnee(anneeCandidate);

@@ -74,6 +74,25 @@ def televerser(chemin: Path) -> str:
     return _requete(req)["id"]
 
 
+def noter_envoi(telephone: str, wamid: str, modele: str, texte: str = "", fichier: str = ""):
+    """Note le message envoyé dans le journal du webhook partagé (snde-bot), pour
+    qu'il apparaisse dans « Conversations ». Sans effet si WA_JOURNAL_URL est vide ;
+    une erreur ici n'annule jamais l'envoi WhatsApp."""
+    s = get_settings()
+    if not s.whatsapp_journal_url:
+        return
+    corps = {"telephone": telephone, "wamid": wamid, "modele": modele,
+             "texte": texte, "fichier": fichier, "auteur": s.whatsapp_journal_auteur}
+    req = urllib.request.Request(s.whatsapp_journal_url, data=json.dumps(corps).encode("utf-8"), method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("X-Journal-Cle", s.whatsapp_journal_cle)
+    try:
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+    except Exception as exc:  # webhook éteint : l'envoi reste valable
+        log.info("Journal du webhook non mis à jour (%s) : %s", telephone, exc)
+
+
 def envoyer_modele(telephone: str, modele: str, media_id: str, nom_fichier: str, variables: list[str],
                    langue: str | None = None) -> str:
     """Envoie un modèle avec document en en-tête ; retourne l'identifiant du message."""
@@ -95,7 +114,9 @@ def envoyer_modele(telephone: str, modele: str, media_id: str, nom_fichier: str,
     req = urllib.request.Request(_url(f"{s.whatsapp_phone_number_id}/messages"),
                                  data=json.dumps(corps).encode("utf-8"), method="POST")
     req.add_header("Content-Type", "application/json")
-    return _requete(req)["messages"][0]["id"]
+    wamid = _requete(req)["messages"][0]["id"]
+    noter_envoi(telephone, wamid, modele, " · ".join(variables), nom_fichier)
+    return wamid
 
 
 def destinataires() -> list[dict]:
@@ -149,7 +170,23 @@ def envoyer_rapport_dg(fichier: Path, jour: date, nb_chutes: int, perte: float,
         raise ErreurWhatsApp(f"Aucun destinataire DG dans {FICHIER_DESTINATAIRES}")
     media_id = televerser(fichier)
     # Autant de valeurs que de variables dans le texte du modèle (1 : la date seule).
-    variables = [jour.strftime("%d/%m/%Y"), str(nb_chutes), _montant(perte)][:max(1, s.whatsapp_variables_dg)]
+    fmt = s.whatsapp_format_dg.strip().lower()
+    salut = "Bonjour" if datetime.now().hour < 18 else "Bonsoir"
+    if fmt == "salut_date":
+        # rapport_chute_encaissement_dg (01/12/2026) : {{1}} Bonjour/Bonsoir, {{2}} date d'arrêté
+        variables = [salut, jour.strftime("%d/%m/%Y")]
+    elif fmt == "salut":
+        # rapport_baisse_dg validé chez Meta (01/12/2026) : 1 variable, {{1}} = salutation
+        variables = [salut]
+    elif fmt in ("salut_mois_date", "salut_mois"):
+        mois = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
+                "septembre", "octobre", "novembre", "décembre"][jour.month - 1]
+        variables = ["Bonjour" if datetime.now().hour < 12 else "Bonsoir", f"{mois} {jour.year}"]
+        if fmt == "salut_mois_date":
+            variables.append(jour.strftime("%d/%m/%Y"))
+        # salut_mois : modèle à 2 variables (rapport_baisse_dg modifié le 30/11/2026)
+    else:
+        variables = [jour.strftime("%d/%m/%Y"), str(nb_chutes), _montant(perte)][:max(1, s.whatsapp_variables_dg)]
     resultats = []
     for d in cibles:
         try:
@@ -186,6 +223,32 @@ def envoyer_realisation(fichier: Path, jour: date, variables: list[str],
             resultat = f"échec : {exc}"
         _journaliser(jour, d, fichier.name, resultat)
         log.info("WhatsApp réalisation %s %s : %s", d["nom"], d["telephone"], resultat)
+        resultats.append({**d, "resultat": resultat})
+    return resultats
+
+
+def envoyer_document(fichier: Path, concerne: str, numero_test: str | None = None) -> list[dict]:
+    """Envoie un document scanné (demande d'explication…) aux destinataires DG
+    (ou au seul `numero_test`) avec le modèle WHATSAPP_MODELE_DEMANDE :
+    {{1}} = personne concernée."""
+    s = get_settings()
+    if not s.whatsapp_configure:
+        raise ErreurWhatsApp("WHATSAPP_TOKEN et WHATSAPP_PHONE_NUMBER_ID manquent dans backend/.env")
+    cibles = ([{"type": "TEST", "centre": "", "nom": "Test", "telephone": numero_test}] if numero_test
+              else [d for d in destinataires() if d["type"] == "DG"])
+    if not cibles:
+        raise ErreurWhatsApp(f"Aucun destinataire DG dans {FICHIER_DESTINATAIRES}")
+    media_id = televerser(fichier)
+    resultats = []
+    for d in cibles:
+        try:
+            ident = envoyer_modele(d["telephone"], s.whatsapp_modele_demande, media_id, fichier.name,
+                                   [concerne])
+            resultat = f"envoyé ({ident})"
+        except ErreurWhatsApp as exc:
+            resultat = f"échec : {exc}"
+        _journaliser(date.today(), d, fichier.name, resultat)
+        log.info("WhatsApp document %s %s %s : %s", fichier.name, d["nom"], d["telephone"], resultat)
         resultats.append({**d, "resultat": resultat})
     return resultats
 

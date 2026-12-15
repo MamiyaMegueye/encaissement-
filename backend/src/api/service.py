@@ -106,7 +106,7 @@ _SQL = {
 # chargée morceau par morceau, et chaque morceau est enregistré dès qu'il arrive.
 # Les morceaux d'une même période sont lus en parallèle, dans les fils dédiés à
 # Oracle : une année se charge ainsi bien plus vite que mois après mois.
-JOURS_PAR_REQUETE = 31
+JOURS_PAR_REQUETE = 7  # morceaux d'une semaine : plus de lectures en parallèle quand Oracle est lent (avant : 31)
 # Attente d'un chargement avant de répondre « chargement en cours » (secondes).
 ATTENTE_COURTE = 3
 # Attente maximale pour un export ou une comparaison (secondes).
@@ -1286,6 +1286,24 @@ def realisation_objectifs(mois: str, centre: str | None = None, zones_centre: st
     titre = f"Réalisation des objectifs — {evolution.libelle(annee, m)}" + (
         f" (au {fin.strftime('%d/%m/%Y')})" if en_cours else "")
     elements = realisation.structure(fichier)
+    # 12/12/2026 : le fichier doit donner le même total que l'écran — les centres
+    # encaissés absents du fichier d'objectifs sont ajoutés dans un bloc
+    # « Centres sans objectif », compté dans le Total SNDE.
+    connus = {e["code"] for e in elements if e["type"] == "centre"}
+    absents = sorted((c for c, v in encaisse.items() if c not in connus and v
+                      and (not (centre or choix) or garder(c))), key=lambda c: (len(c), c))
+    if absents:
+        try:
+            noms = {str(x["centre"]).strip(): x["nom_centre"] for x in centres()}
+        except Exception:  # noqa: BLE001
+            noms = {}
+        bloc = [{"type": "zone", "libelle": "CENTRES SANS OBJECTIF"}]
+        bloc += [{"type": "centre", "code": c, "objectif": None,
+                  "nom": noms.get(c) or zones.CENTRES.get(c, (None, f"Centre {c}"))[1]} for c in absents]
+        bloc.append({"type": "total", "libelle": "Total sans objectif"})
+        pos = next((i for i in range(len(elements) - 1, -1, -1) if elements[i]["type"] == "total"
+                    and "SNDE" in str(elements[i].get("libelle", "")).upper()), len(elements))
+        elements[pos:pos] = bloc
     contenu = realisation.classeur(elements, encaisse, titre, garder if (centre or choix) else None)
     # Totaux (Total SNDE de la sélection) pour le message WhatsApp.
     retenus = [e for e in elements if e["type"] == "centre" and (not (centre or choix) or garder(e["code"]))]
@@ -1467,6 +1485,10 @@ import calendar as _calendrier
 # Centres jamais signalés dans les alertes (Alertes secteurs, pastille, rapport
 # de 23 h, Compa enca versement) : direction, zone administrative, Khadamaty.
 CENTRES_EXCLUS_ALERTES = {"1", "2", "56", "57", "63"}
+
+# Alertes (et rapports) limitées aux secteurs planifiés pour être facturés
+# dans le mois (07/12/2026). False : tous les secteurs ayant des encaissements.
+ALERTES_PLANIFIES_SEULEMENT = True
 
 SEUIL_ALERTE_CHUTE = -40.0      # % : alerte rouge (baisse de 40 % ou plus)
 SEUIL_ALERTE_BAISSE = -40.0     # % : même seuil que la chute (plus de catégorie orange)
@@ -1690,6 +1712,11 @@ def _alertes_secteurs(jour: date | None = None, centre: str | None = None, zone:
     noms = {str(c["centre"]): c["nom_centre"] for c in centres()}
     lignes = []
     for p in secteurs:
+        # 07/12/2026 : seuls les secteurs PLANIFIÉS pour être facturés ce mois
+        # (PLANIF_RELEVE / PLANIFDETAILLE, comme l'onglet Planification) sont
+        # comparés. Ex. ARAFAT 40, non planifié en 12/2026, n'est plus signalé.
+        if ALERTES_PLANIFIES_SEULEMENT and not p.get("planifie"):
+            continue
         l = _ligne_alerte(p, jour, montants, agreg)
         # Secteur sans aucun encaissement ni ce mois ni au mois de référence : ignoré.
         if not l["cumul"] and not l["cumul_ref"]:
@@ -1848,7 +1875,6 @@ def _donnees_chutes(jour: date | None = None, centre: str | None = None, zone: s
         ("cumul", f"Encaissements {p}", "montant"),
         ("ecart", "Écart", "montant"),
         ("variation_pct", "Variation (%)", "pct"),
-        ("secteurs", "Liste des secteurs", "texte_long"),
     ]
     col_detail = _colonnes_rapport(jour, chutes) + [("caissiers", "Caissiers (matricule et nom)", "texte_long")]
     # Feuille « Secteurs en chute » du fichier DG : vue globale, sans caissiers ni reçus.
@@ -2104,7 +2130,8 @@ def compa_versements(annee: int | None = None, centre: str | None = None, zone: 
 
 
 # --------------------------------------------------------------------------- envoi WhatsApp des rapports
-def envoyer_whatsapp(jour: date | None = None, numero_test: str | None = None, centres: bool = True) -> dict:
+def envoyer_whatsapp(jour: date | None = None, numero_test: str | None = None, centres: bool = True,
+                     zone: str | None = None, sauf_zone: str | None = None) -> dict:
     """Envoie par WhatsApp la synthèse DG du jour (et les fichiers des centres
     si le modèle des centres est configuré). Les fichiers du jour sont écrits
     régénérés à chaque envoi. `numero_test` : n'envoie la synthèse qu'à ce
@@ -2113,11 +2140,28 @@ def envoyer_whatsapp(jour: date | None = None, numero_test: str | None = None, c
     # Sans date : le jour même (cumul du 01 à aujourd'hui), comme la
     # synthèse DG de la plateforme — et non la veille avant 23 h.
     jour = jour or date.today()
-    d = _donnees_chutes(jour)
+    zone = (zone or "").strip() or None
+    suffixe = None
+    exclus = {z.strip().upper() for z in (sauf_zone or "").split(",") if z.strip()}
+    if exclus and not zone:
+        # 12/12/2026 : toutes les zones sauf celles indiquées (ex. sauf NKTT OUEST)
+        zone = ",".join(sorted({z for z, _ in zones.CENTRES.values() if z} - exclus))
+        suffixe = "sans_" + "_".join(sorted(exclus))
+    d = _donnees_chutes(jour, None, zone)
     j = d["jour"]
     dossier = dossier_rapports_du_jour(j)
-    # Toujours régénérer : le fichier envoyé = celui extrait de la plateforme.
-    fichier_dg = generer_rapport_chutes(j)
+    if zone:
+        # 07/12/2026 : envoi d'une seule zone (ex. « NKTT SUD ») — synthèse DG
+        # filtrée sur cette zone, sans les fichiers des centres.
+        dossier.mkdir(parents=True, exist_ok=True)
+        contenu, nom = rapport_dg(j, None, zone)
+        propre = "".join(ch if ch.isalnum() else "_" for ch in (suffixe or zone)).strip("_")
+        fichier_dg = dossier / nom.replace(".xlsx", f"_{propre}.xlsx")
+        fichier_dg.write_bytes(contenu)
+        centres = False
+    else:
+        # Toujours régénérer : le fichier envoyé = celui extrait de la plateforme.
+        fichier_dg = generer_rapport_chutes(j)
     perte = sum(l["ecart"] for l in d["chutes"])
     resultat = {"jour": j.isoformat(), "dg": whatsapp.envoyer_rapport_dg(
         fichier_dg, j, len(d["chutes"]), perte, numero_test)}

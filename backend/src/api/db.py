@@ -12,7 +12,7 @@ from .config import get_settings
 log = logging.getLogger("controle.db")
 
 # Durée maximale d'une requête (ms), pour ne jamais bloquer la base de production.
-DELAI_REQUETE_MS = 180_000
+DELAI_REQUETE_MS = 600_000  # 10 min : lectures d'un mois entier quand Oracle est lent (avant : 180 s)
 # Attente maximale d'une connexion libre dans le pool (ms).
 ATTENTE_CONNEXION_MS = 30_000
 

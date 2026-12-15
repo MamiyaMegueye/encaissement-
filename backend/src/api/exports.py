@@ -955,8 +955,11 @@ def _tableau_blocs_zone(ws, colonnes: list[tuple], lignes: list[dict]) -> int:
                 _ligne_total(r, f"Total {nom}", lc, PatternFill("solid", fgColor="EADBBB"),
                              bord=_BRUN_FIN)
                 r += 1
+            # 07/12/2026 : ligne vide entre deux centres (lisibilité PC et téléphone)
+            ws.row_dimensions[r].height = 10
+            r += 1
         _ligne_total(r, f"Total zone {z}", lz, _BEIGE_TOTAL, gras_taille=11)
-        r += 2                                            # ligne vide entre les zones
+        r += 3                                            # deux lignes vides entre les zones
     if lignes:
         _ligne_total(r, "TOTAL GÉNÉRAL", lignes, _BEIGE_TOTAL, gras_taille=12,
                      bord=Side(style="medium", color="9C7F45"))
@@ -977,7 +980,7 @@ def classeur_dg(titre: str, sous_titre: str, criteres: str, col_zones: list[tupl
     Pas de ligne de résumé ni de critère en en-tête : seulement le titre."""
     wb = Workbook()
     ws = wb.active
-    ws.title = "Synthèse DG"
+    ws.title = "Synthèse"
     _entete_feuille(ws, titre, "", "")
     _tableau_beige(ws, 3, col_zones, zones_lignes)
     _largeurs(ws, [col_zones], [zones_lignes])

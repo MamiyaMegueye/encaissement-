@@ -156,10 +156,16 @@ def classeur(elements: list[dict], encaisse: dict[str, float], titre: str,
             r += 1
             entete(r)
             r += 1
+            # Centres de la zone triés par taux de réalisation décroissant
+            # (sans objectif : en fin de bloc).
+            def _taux(e):
+                o_ = e["objectif"] or 0.0
+                return encaisse.get(e["code"], 0.0) / o_ if o_ else float("-inf")
+            x["centres"] = sorted(x["centres"], key=_taux, reverse=True)
             for n, e in enumerate(x["centres"]):
                 zebre = _fond(_ZEBRE) if n % 2 else None
                 police = Font(name=_POLICE, size=10, color=_TEXTE)
-                c = ws.cell(r, 1, int(e["code"]))
+                c = ws.cell(r, 1, int(e["code"]) if str(e["code"]).isdigit() else e["code"])
                 c.fill, c.border = _fond(_CLAIR), _CADRE
                 c.font = Font(name=_POLICE, bold=True, size=10, color=_NAVY)
                 c.alignment = Alignment(horizontal="center")

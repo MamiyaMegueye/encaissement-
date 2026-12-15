@@ -461,11 +461,15 @@ def export_alertes_centre(jour: date | None = _JOUR_ALERTE, centre: str | None =
 @app.post("/api/whatsapp/test")
 def tester_whatsapp(numero: str = Query(..., pattern=r"^\d{8,15}$",
                                         description="Numéro au format international, sans + ni espaces (ex. 22236123456)"),
-                    jour: date | None = _JOUR_ALERTE):
+                    jour: date | None = _JOUR_ALERTE,
+                    zone: str | None = Query(None, max_length=100,
+                                             description="une zone seulement, ex. NKTT SUD"),
+                    sauf_zone: str | None = Query(None, max_length=100,
+                                                  description="toutes les zones sauf celles-ci, ex. NKTT OUEST")):
     """Envoie la synthèse DG du jour à ce seul numéro, pour essayer le modèle WhatsApp."""
     from .whatsapp import ErreurWhatsApp
     try:
-        return _json(service.envoyer_whatsapp(jour, numero_test=numero))
+        return _json(service.envoyer_whatsapp(jour, numero_test=numero, zone=zone, sauf_zone=sauf_zone))
     except ErreurWhatsApp as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -485,12 +489,36 @@ def envoyer_realisation(numero: str | None = Query(None, pattern=r"^\d{8,15}$",
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.post("/api/whatsapp/document")
+def envoyer_document(fichier: str = Query(..., description="Chemin du PDF (ou JPG/PNG) sur ce PC"),
+                     concerne: str = Query(..., min_length=2, max_length=200,
+                                           description="Personne concernée, ex. M. Kane Oumar, chef de centre de Vassala"),
+                     numero: str | None = Query(None, pattern=r"^\d{8,15}$",
+                                                description="Numéro de test (222…) ; vide : destinataires DG")):
+    """Envoie un document scanné (demande d'explication…) au DG par WhatsApp."""
+    from pathlib import Path as _P
+    from .whatsapp import ErreurWhatsApp, envoyer_document as _envoyer
+    chemin = _P(fichier.strip().strip('"'))
+    if chemin.suffix.lower() not in (".pdf", ".jpg", ".jpeg", ".png"):
+        raise HTTPException(status_code=400, detail="Fichier attendu : PDF, JPG ou PNG")
+    if not chemin.is_file():
+        raise HTTPException(status_code=404, detail=f"Fichier introuvable : {chemin}")
+    try:
+        return _json({"fichier": chemin.name, "envois": _envoyer(chemin, concerne.strip(), numero)})
+    except ErreurWhatsApp as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.post("/api/whatsapp/envoyer")
-def envoyer_whatsapp(jour: date | None = _JOUR_ALERTE):
+def envoyer_whatsapp(jour: date | None = _JOUR_ALERTE,
+                     zone: str | None = Query(None, max_length=100,
+                                              description="une zone seulement, ex. NKTT SUD (sans les centres)"),
+                    sauf_zone: str | None = Query(None, max_length=100,
+                                                  description="toutes les zones sauf celles-ci, ex. NKTT OUEST")):
     """Envoie maintenant les rapports du jour à tous les destinataires du fichier."""
     from .whatsapp import ErreurWhatsApp
     try:
-        return _json(service.envoyer_whatsapp(jour))
+        return _json(service.envoyer_whatsapp(jour, zone=zone, sauf_zone=sauf_zone))
     except ErreurWhatsApp as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

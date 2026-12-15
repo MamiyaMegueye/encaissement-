@@ -531,11 +531,20 @@ def _filtre(jeu: str, debut: date, fin: date, centre: str | None, recherche: str
     return sql, params
 
 
+# Tarif d'un groupement : le tarif DOMINANT de ses abonnements (le plus
+# fréquent ; à égalité, le plus petit code) — une seule valeur, plus de
+# « 0120, 2220 ».
+_GRP_TARIF_DOMINANT = (
+    "(SELECT grp_code, tarif FROM ("
+    "SELECT grp_code, tarif, COUNT(*) AS n FROM tarifs "
+    "WHERE grp_code IS NOT NULL AND tarif IS NOT NULL GROUP BY grp_code, tarif) "
+    "QUALIFY ROW_NUMBER() OVER (PARTITION BY grp_code ORDER BY n DESC, tarif) = 1)"
+)
 _GRP_TARIFS = (
-    "(SELECT grp_code AS _grp_code, "
-    "string_agg(DISTINCT tarif, ', ' ORDER BY tarif) AS _grp_tarif, "
-    "string_agg(DISTINCT secteur, ', ' ORDER BY secteur) AS _grp_secteur "
-    "FROM tarifs WHERE grp_code IS NOT NULL GROUP BY grp_code) _tg"
+    "(SELECT g.grp_code AS _grp_code, d.tarif AS _grp_tarif, g._grp_secteur FROM ("
+    "SELECT grp_code, string_agg(DISTINCT secteur, ', ' ORDER BY secteur) AS _grp_secteur "
+    "FROM tarifs WHERE grp_code IS NOT NULL GROUP BY grp_code) g "
+    f"LEFT JOIN {_GRP_TARIF_DOMINANT} d ON d.grp_code = g.grp_code) _tg"
 )
 
 
@@ -1063,9 +1072,7 @@ WITH refs AS (
     GROUP BY reference, type_reference
 ),
 grp AS (
-    SELECT grp_code, string_agg(DISTINCT tarif, ', ' ORDER BY tarif) AS tarif
-    FROM tarifs WHERE grp_code IS NOT NULL AND tarif IS NOT NULL
-    GROUP BY grp_code
+    SELECT grp_code, tarif FROM {_GRP_TARIF_DOMINANT}
 ),
 t AS (
     SELECT r.*, CASE WHEN r.type_reference NOT IN ('ABONNE', 'GROUPEMENT') THEN '{_SANS_ABONNEMENT}'

@@ -3,6 +3,8 @@ import { getJSON, marquerSecteursVus } from '../api.js';
 import { decaler, fmtDate, fmtEntier, fmtMontant, fmtPct, versISO } from '../format.js';
 import { useData } from '../hooks/useData.js';
 import DataTable from './DataTable.jsx';
+import GraphesAlertes from './GraphesAlertes.jsx';
+import GraphesHausses, { filtrerHausses } from './GraphesHausses.jsx';
 
 /** Mêmes colonnes que le rapport chutes_secteur_AAAA-MM-JJ.xlsx. En-têtes datés :
  *  période en cours, et période de référence (une seule, ou M-1 « ou » M-2). */
@@ -301,6 +303,7 @@ export default function AlertesSecteurs({ filtres, version, recherche }) {
   const [vue, setVue] = useState('alertes');
   const [jour, setJour] = useState(jourDefaut);
   const [seulement, setSeulement] = useState(true);
+  const [seuilHausse, setSeuilHausse] = useState(20);
   const [actif, setActif] = useState(null);
   const zone = (filtres.zones || []).join(',');
   const parametresExport = new URLSearchParams({
@@ -317,6 +320,12 @@ export default function AlertesSecteurs({ filtres, version, recherche }) {
     const toutes = data?.lignes ?? [];
     return seulement ? toutes.filter((l) => l.statut_code === 'SECT_CHUTE' || l.statut_code === 'SECT_BAISSE') : toutes;
   }, [data, seulement]);
+  // Secteurs en hausse (vue « Secteurs en hausse », sans alerte), du plus fort gain au plus faible
+  const hausses = useMemo(
+    () => filtrerHausses(data?.lignes, seuilHausse).sort((a, b) => (Number(b.ecart) || 0) - (Number(a.ecart) || 0)),
+    [data, seuilHausse],
+  );
+  const enHausse = vue === 'hausses';
 
   return (
     <div className="alertes-secteurs">
@@ -336,6 +345,14 @@ export default function AlertesSecteurs({ filtres, version, recherche }) {
           onClick={() => setVue('planifies')}
         >
           Secteurs planifiés par mois
+        </button>
+        <button
+          type="button"
+          className={`segment-btn${vue === 'hausses' ? ' actif' : ''}`}
+          aria-pressed={vue === 'hausses'}
+          onClick={() => setVue('hausses')}
+        >
+          Secteurs en hausse
         </button>
       </div>
 
@@ -376,20 +393,25 @@ export default function AlertesSecteurs({ filtres, version, recherche }) {
             >
               {filtres.centre ? `Fichier du centre ${filtres.centre} (Excel)` : 'Fichier centres (Excel)'}
             </a>
-            <label className="etiquette etiquette-ligne">
-              <input type="checkbox" checked={seulement} onChange={(e) => setSeulement(e.target.checked)} />
-              Seulement les chutes et baisses
-            </label>
+            {!enHausse && (
+              <label className="etiquette etiquette-ligne">
+                <input type="checkbox" checked={seulement} onChange={(e) => setSeulement(e.target.checked)} />
+                Seulement les chutes et baisses
+              </label>
+            )}
           </div>
+          {enHausse
+            ? <GraphesHausses hausses={hausses} seuil={seuilHausse} setSeuil={setSeuilHausse} />
+            : <GraphesAlertes lignes={data?.lignes ?? []} />}
           <DataTable
-            colonnes={colonnesChutes(data?.periode, lignes)}
-            lignes={lignes}
+            colonnes={colonnesChutes(data?.periode, enHausse ? hausses : lignes)}
+            lignes={enHausse ? hausses : lignes}
             recherche={recherche}
             chargement={chargement}
             attente={attente}
             onLigne={setActif}
             aideLigne="Cliquer pour voir le secteur jour par jour"
-            classeLigne={(l) => CLASSES[l.statut_code] || ''}
+            classeLigne={(l) => (enHausse ? 'sect-hausse' : CLASSES[l.statut_code] || '')}
           />
           {actif && <DetailSecteur ligne={actif} jour={data?.jour ?? jour} onFermer={() => setActif(null)} />}
         </>

@@ -78,6 +78,7 @@ CENTRES: dict[str, tuple[str, str]] = {
     "26": ("INTERIEUR SUD", "M'BAGNE"),
     "36": ("INTERIEUR SUD", "SANGRAVA"),
     "107": ("INTERIEUR SUD", "GHABOU"),
+    "110": ("INTERIEUR SUD", "FOUM LEGLEITA"),
     "28": ("INTERIEUR SUD", "MONGUEL"),
     "66": ("INTERIEUR NORD", "ATAR"),
     "21": ("INTERIEUR NORD", "FDEIRICK"),
